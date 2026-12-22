@@ -3,6 +3,12 @@ name: Publish private image
 on:
   push:
     tags: ["**"]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Existing Git tag to publish
+        required: true
+        type: string
 
 permissions:
   contents: read
@@ -10,7 +16,13 @@ permissions:
 
 jobs:
   publish:
-    if: github.event.created && !github.event.deleted
+    if: >-
+      (github.event_name == 'push' && github.event.created && !github.event.deleted) ||
+      (github.event_name == 'workflow_dispatch' && github.ref_name == github.event.repository.default_branch)
+    concurrency: ghcr-${{ github.repository }}
+    env:
+      RELEASE_TAG: ${{ inputs.tag || github.ref_name }}
+      OWNERS: ${{ github.event.repository.owner.type == 'Organization' && 'orgs' || 'users' }}
     runs-on: ubuntu-latest
     timeout-minutes: 30
     defaults:
@@ -21,20 +33,23 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+          ref: ${{ github.event_name == 'push' && github.sha || format('refs/tags/{0}', inputs.tag) }}
 
       - name: Build the tagged commit for Debian
         run: |
-          if [[ ! "$GITHUB_REF_NAME" =~ ^[a-zA-Z0-9_][a-zA-Z0-9_.-]{0,127}$ ]]; then
+          if [[ ! "$RELEASE_TAG" =~ ^[a-zA-Z0-9_][a-zA-Z0-9_.-]{0,127}$ ]]; then
             echo "::error::Use a Docker-compatible Git tag such as v1.0.0."
             exit 1
           fi
           image="ghcr.io/${GITHUB_REPOSITORY,,}"
+          revision=$(git rev-parse HEAD)
+          echo "REVISION=$revision" >> "$GITHUB_ENV"
           echo "IMAGE=$image" >> "$GITHUB_ENV"
           docker build --pull --platform linux/amd64 \
-            --tag "$image:$GITHUB_REF_NAME" --tag "$image:sha-$GITHUB_SHA" \
+            --tag "$image:$RELEASE_TAG" --tag "$image:sha-$revision" \
             --label "org.opencontainers.image.source=$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" \
-            --label "org.opencontainers.image.revision=$GITHUB_SHA" \
-            --label "org.opencontainers.image.version=$GITHUB_REF_NAME" .
+            --label "org.opencontainers.image.revision=$revision" \
+            --label "org.opencontainers.image.version=$RELEASE_TAG" .
 
       - name: Smoke test the production image offline
         env:
@@ -47,7 +62,7 @@ jobs:
             --volume /rails/storage --volume "$RUNNER_TEMP/ksef.yml:/home/rails/.ksef.yml:ro" \
             --volume "$RUNNER_TEMP/web_password:/run/secrets/ksef_password:ro" \
             --env KSEF_HOST --env SECRET_KEY_BASE_DUMMY=1 --env SOLID_QUEUE_IN_PUMA=async \
-            "$IMAGE:$GITHUB_REF_NAME"
+            "$IMAGE:$RELEASE_TAG"
           trap 'docker logs --tail 40 ksef-smoke' ERR
           trap 'docker rm --force --volumes ksef-smoke' EXIT
           request() {
@@ -76,45 +91,30 @@ jobs:
           test "$(request --output /dev/null --write-out '%{http_code}' "$url")" = 401
           request --fail --user ksef:offline-test-password "$url" | grep -F 'Sign in to KSeF' >/dev/null
 
-      - name: Check package visibility and push both tags
+      - name: Publish only to an existing private package
         env:
           GH_TOKEN: ${{ github.token }}
-          OWNERS: ${{ github.event.repository.owner.type == 'Organization' && 'orgs' || 'users' }}
         run: |
-          # GHCR creates new packages as private. Existing packages retain their visibility.
-          package="$OWNERS/$GITHUB_REPOSITORY_OWNER/packages/container/${IMAGE##*/}"
-          status=$(curl --silent --show-error --output "$RUNNER_TEMP/package.json" \
-            --write-out '%{http_code}' --header "Authorization: Bearer $GH_TOKEN" \
-            "$GITHUB_API_URL/$package")
-          case "$status" in
-            404) echo "No visible package. GHCR defaults to private on first push." ;;
-            200)
-              if ! jq -e '.visibility == "private"' "$RUNNER_TEMP/package.json" >/dev/null; then
-                echo "::error::Refusing to publish to a non-private GHCR package."
-                exit 1
-              fi
-              ;;
-            *)
-              echo "::error::Could not verify GHCR visibility (HTTP $status)."
-              exit 1
-              ;;
-          esac
+          # A new package created by GITHUB_TOKEN can inherit public visibility.
+          verify_private_package() {
+            gh api --paginate "$OWNERS/$GITHUB_REPOSITORY_OWNER/packages?package_type=container&visibility=private&per_page=100" \
+              --jq '.[] | select(.visibility == "private") | .name' | grep -Fx "${IMAGE##*/}" >/dev/null
+          }
+          if ! verify_private_package; then
+            echo "::error::Prepare a private $IMAGE package and grant this repository Actions write access before publishing."
+            exit 1
+          fi
 
           printf '%s\n' "$GH_TOKEN" | docker login ghcr.io --username "$GITHUB_ACTOR" --password-stdin
           trap 'docker logout ghcr.io' EXIT
-          docker push "$IMAGE:sha-$GITHUB_SHA"
-          docker push "$IMAGE:$GITHUB_REF_NAME"
+          docker push "$IMAGE:sha-$REVISION"
+          docker push "$IMAGE:$RELEASE_TAG"
 
-          # The package API may take a few seconds to show newly pushed tags.
-          for _ in {1..12}; do
-            if [[ "$(gh api "$package" --jq .visibility)" == private ]] &&
-              digest=$(gh api "$package/versions?per_page=100" | jq -er \
-                --arg release "$GITHUB_REF_NAME" --arg revision "sha-$GITHUB_SHA" \
-                '.[] | select(([$release, $revision] - .metadata.container.tags) == []) | .name'); then
-              echo "Verified private package $IMAGE:$GITHUB_REF_NAME and sha-$GITHUB_SHA at $digest"
-              exit 0
-            fi
-            sleep 5
-          done
-          echo "::error::Could not confirm private visibility and matching image tags in GHCR."
-          exit 1
+          verify_private_package
+          digest() {
+            docker buildx imagetools inspect "$1" | awk '/^Digest:/ { print $2 }'
+          }
+          release_digest=$(digest "$IMAGE:$RELEASE_TAG")
+          test -n "$release_digest"
+          test "$release_digest" = "$(digest "$IMAGE:sha-$REVISION")"
+          echo "Verified private package $IMAGE:$RELEASE_TAG and sha-$REVISION at $release_digest"
