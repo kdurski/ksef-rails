@@ -9,9 +9,11 @@ git tag -a v1.0.0 -m "Release v1.0.0"
 git push origin refs/tags/v1.0.0
 ```
 
-[Publish private image](../.github/workflows/publish.yml) builds for `linux/amd64`, starts the image offline with empty profiles, checks health and web authentication, then pushes the Git tag and `sha-<full commit>` to `ghcr.io/kdurski/ksef-rails`. The image path follows the lowercased GitHub repository name. To retry an existing release without moving the Git tag, select **Run workflow** on the default branch and enter the tag. The workflow checks out that tag and records its commit in the image. There is no automatic deployment or floating tag. The workflow uses the repository's `GITHUB_TOKEN` with `contents: read` and `packages: write`.
+[Publish public image](../.github/workflows/publish.yml) builds for `linux/amd64`, checks for private files, starts the image offline with empty profiles and tests health and web authentication. It publishes the Git tag and `sha-<full commit>` to `ghcr.io/kdurski/ksef-rails` using the repository's `GITHUB_TOKEN` with `contents: read` and `packages: write`. It then verifies that both tags resolve anonymously to the same digest. The image path follows the lowercased GitHub repository name.
 
-Before the first release, provision the package privately and grant this repository write access under **Manage Actions access**. A [package created by a workflow](https://docs.github.com/en/packages/managing-github-packages-using-github-actions-workflows/publishing-and-installing-a-package-with-github-actions) can inherit the repository's public visibility. The workflow stops before pushing if it cannot verify that the package is private. After publishing, it rechecks visibility and compares both tags' digests. Keep all credentials, invoice data and host-specific settings outside Git.
+**Anyone can download the image and inspect its contents.** Keep credentials, invoices and host settings outside the build context. The image contains the encrypted Rails credentials file. Supply its key, the KSeF profiles and the web password at runtime.
+
+To retry an existing release without moving the Git tag, select **Run workflow** on the default branch and enter the tag. The workflow checks out that tag and records its commit in the image. There is no automatic deployment or floating tag.
 
 ## Runtime requirements
 

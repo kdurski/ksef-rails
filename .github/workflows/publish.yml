@@ -1,4 +1,4 @@
-name: Publish private image
+name: Publish public image
 
 on:
   push:
@@ -22,7 +22,6 @@ jobs:
     concurrency: ghcr-${{ github.repository }}
     env:
       RELEASE_TAG: ${{ inputs.tag || github.ref_name }}
-      OWNERS: ${{ github.event.repository.owner.type == 'Organization' && 'orgs' || 'users' }}
     runs-on: ubuntu-latest
     timeout-minutes: 30
     defaults:
@@ -45,11 +44,27 @@ jobs:
           revision=$(git rev-parse HEAD)
           echo "REVISION=$revision" >> "$GITHUB_ENV"
           echo "IMAGE=$image" >> "$GITHUB_ENV"
-          docker build --pull --platform linux/amd64 \
+          # Push a single image manifest with the source and revision labels.
+          docker build --pull --platform linux/amd64 --provenance=false \
             --tag "$image:$RELEASE_TAG" --tag "$image:sha-$revision" \
             --label "org.opencontainers.image.source=$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" \
             --label "org.opencontainers.image.revision=$revision" \
             --label "org.opencontainers.image.version=$RELEASE_TAG" .
+
+      - name: Check for private files before mounting test data
+        run: |
+          docker run --rm --network none --entrypoint sh "$IMAGE:$RELEASE_TAG" -ec '
+            test ! -e /run/secrets/ksef_password
+            file=$(find /rails /home/rails ! -type d \( \
+              -name "*.key" -o -name "*.pem" -o -name ".env*" -o -name "*ksef.yml" \
+              -o -name "*.sqlite*" -o -name "*.xml" -o -name "local_secret.txt" \
+              -o -path "/rails/storage/*" -o -path "/rails/log/*" \
+            \) ! -name .keep -print -quit)
+            if [ -n "$file" ]; then
+              echo "::error::Potential private file detected in the image."
+              exit 1
+            fi
+          '
 
       - name: Smoke test the production image offline
         env:
@@ -91,30 +106,31 @@ jobs:
           test "$(request --output /dev/null --write-out '%{http_code}' "$url")" = 401
           request --fail --user ksef:offline-test-password "$url" | grep -F 'Sign in to KSeF' >/dev/null
 
-      - name: Publish only to an existing private package
+      - name: Publish both tags to GHCR
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          # A new package created by GITHUB_TOKEN can inherit public visibility.
-          verify_private_package() {
-            gh api --paginate "$OWNERS/$GITHUB_REPOSITORY_OWNER/packages?package_type=container&visibility=private&per_page=100" \
-              --jq '.[] | select(.visibility == "private") | .name' | grep -Fx "${IMAGE##*/}" >/dev/null
-          }
-          if ! verify_private_package; then
-            echo "::error::Prepare a private $IMAGE package and grant this repository Actions write access before publishing."
-            exit 1
-          fi
-
           printf '%s\n' "$GH_TOKEN" | docker login ghcr.io --username "$GITHUB_ACTOR" --password-stdin
           trap 'docker logout ghcr.io' EXIT
           docker push "$IMAGE:sha-$REVISION"
           docker push "$IMAGE:$RELEASE_TAG"
 
-          verify_private_package
+      - name: Verify both tags anonymously
+        run: |
+          DOCKER_CONFIG=$(mktemp -d)
+          export DOCKER_CONFIG
           digest() {
             docker buildx imagetools inspect "$1" | awk '/^Digest:/ { print $2 }'
           }
-          release_digest=$(digest "$IMAGE:$RELEASE_TAG")
-          test -n "$release_digest"
-          test "$release_digest" = "$(digest "$IMAGE:sha-$REVISION")"
-          echo "Verified private package $IMAGE:$RELEASE_TAG and sha-$REVISION at $release_digest"
+          for _ in {1..6}; do
+            if release_digest=$(digest "$IMAGE:$RELEASE_TAG") &&
+              [[ "$release_digest" =~ ^sha256:[0-9a-f]{64}$ ]] &&
+              revision_digest=$(digest "$IMAGE:sha-$REVISION") &&
+              [[ "$release_digest" == "$revision_digest" ]]; then
+              echo "Verified public package $IMAGE:$RELEASE_TAG and sha-$REVISION at $release_digest"
+              exit 0
+            fi
+            sleep 5
+          done
+          echo "::error::Could not confirm anonymous access to both tags with the same digest."
+          exit 1
