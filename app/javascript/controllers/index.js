@@ -4,11 +4,15 @@
 
 import { application } from "controllers/application"
 
+import ClipboardController from "controllers/clipboard_controller"
 import InvoiceDateFilterController from "controllers/invoice_date_filter_controller"
 import InvoicePdfDownloadController from "controllers/invoice_pdf_download_controller"
 import LoginStatusController from "controllers/login_status_controller"
 import MenuController from "controllers/menu_controller"
+import SyncProgressController from "controllers/sync_progress_controller"
+application.register("clipboard", ClipboardController)
 application.register("invoice-date-filter", InvoiceDateFilterController)
 application.register("invoice-pdf-download", InvoicePdfDownloadController)
 application.register("login-status", LoginStatusController)
 application.register("menu", MenuController)
+application.register("sync-progress", SyncProgressController)

@@ -1,0 +1,28 @@
+<% accounts = Array(@details["bankAccounts"]) %>
+<div class="grid grid-cols-1 gap-5 <%= 'lg:grid-cols-2' if accounts.any? %>">
+  <section class="rounded-xl border border-gray-200 bg-white p-5 shadow-sm">
+    <h3 class="mb-2 font-semibold text-gray-900">Payment Details</h3>
+    <%= render "fields", fields: @preview.payments %>
+    <% if @preview.payment_status == "Unknown" %>
+      <p class="mt-2 text-xs text-gray-500">The invoice does not confirm whether payment was made.</p>
+    <% end %>
+  </section>
+  <% if accounts.any? %>
+    <section class="rounded-xl border border-gray-200 bg-white p-5 shadow-sm">
+      <h3 class="mb-2 font-semibold text-gray-900">Bank Details</h3>
+      <div class="divide-y divide-gray-200">
+        <% accounts.each do |account| %>
+          <div class="py-2">
+            <% if account["number"] %>
+              <div class="mb-1 flex flex-wrap items-center gap-2">
+                <span class="select-all font-mono text-sm wrap-anywhere"><%= account["number"] %></span>
+                <%= invoice_copy_button(account["number"].delete(" "), "bank account") %>
+              </div>
+            <% end %>
+            <%= render "fields", fields: { "Bank" => account["bank"], "SWIFT" => account["swift"], "Description" => account["description"] }.compact %>
+          </div>
+        <% end %>
+      </div>
+    </section>
+  <% end %>
+</div>

@@ -1,4 +1,12 @@
 class ApplicationController < ActionController::Base
+  # Choosing a profile uses a server-side KSeF token. Authenticate the person first.
+  if Rails.env.production?
+    password = File.read(ENV.fetch("KSEF_PASSWORD_FILE", "/run/secrets/ksef_password")).chomp
+    raise "KSeF web password cannot be blank" if password.blank?
+
+    http_basic_authenticate_with name: "ksef", password: password, realm: "KSeF"
+  end
+
   # Only allow modern browsers supporting webp images, web push, badges, import maps, CSS nesting, and CSS :has.
   allow_browser versions: :modern
 
@@ -16,56 +24,44 @@ class ApplicationController < ActionController::Base
   end
 
   def current_environment
-    host = current_client.host
-    host.to_s.include?("test") ? "Test Env" : "Prod Env"
-  rescue
-    "Unknown"
+    return "Unknown" if session[:ksef_host].blank?
+
+    session[:ksef_host].include?("test") ? "Test Env" : "Prod Env"
   end
 
   def authenticate_session!
-    if session[:ksef_token].blank?
-      if request.format.html?
-        redirect_to new_session_path, alert: "Please sign in to continue"
-      else
-        head :unauthorized
-      end
+    no_store
+    return if session[:ksef_profile_id].present? && session_valid?
+
+    expired = session[:ksef_profile_id].present?
+    message = expired ? "Session expired. Please log in again." : "Please sign in to continue"
+    reset_session if expired
+    if request.format.html?
+      redirect_to new_session_path, alert: message
+    else
+      head :unauthorized
     end
   end
 
-  def current_client
-    @current_client ||= begin
-      logger_service = Ksef::DbLogger.new
+  def load_invoice_profile
+    @profile = available_profiles.find { |profile| profile.id == session[:ksef_profile_id] }
+    return if @profile && @profile.host == session[:ksef_host] &&
+      KsefInvoice.normalize_nip(@profile.nip) == KsefInvoice.normalize_nip(current_user_nip)
 
-      # Try to find host in session, or fallback to profile config
-      host = session[:ksef_host]
-      if host.blank? && (session[:ksef_profile_id].present? || session[:ksef_profile_name].present?)
-        profile = if session[:ksef_profile_id].present?
-          Profile.find_by(id: session[:ksef_profile_id])
-        else
-          Profile.find_by(name: session[:ksef_profile_name])
-        end
-        host = profile&.host
-      end
+    render plain: "This profile is no longer available. Sign in again with a configured profile.", status: :forbidden
+  end
 
-      # Log for debugging
-      Rails.logger.info "[AuthDebug] Client Init - SessionHost: #{session[:ksef_host]}, ResolvedHost: #{host}, Profile: #{session[:ksef_profile_name]}"
+  def session_valid?
+    Time.iso8601(session[:ksef_session_until].to_s) > Time.current
+  rescue ArgumentError
+    false
+  end
 
-      client = Ksef::Client.new(
-        host: host,
-        logger: logger_service
-      )
-
-      if session[:ksef_token].present?
-        client.update_tokens!(
-          access_token: session[:ksef_token],
-          access_token_valid_until: session[:ksef_session_until]
-        )
-      end
-
-      # Expose request-scoped client to legacy call sites still using Ksef.current_client.
-      Ksef.current_client = client
-      client
-    end
+  def enqueue_job(job, ...)
+    job.perform_later(...)
+  rescue SolidQueue::Job::EnqueueError
+    Rails.logger.error("Could not enqueue #{job.name}")
+    false
   end
 
   def ksef_config
@@ -73,7 +69,7 @@ class ApplicationController < ActionController::Base
   end
 
   def available_profiles
-    Profile.all
+    @available_profiles ||= Profile.all
   end
 
   def current_user_nip

@@ -22,6 +22,8 @@ Rails.application.routes.draw do
     end
   end
   resources :invoices, only: [ :index, :show ] do
+    post :sync, on: :collection
+    get :sync_progress, on: :collection
     get :download_csv, on: :collection
     get :download, on: :member
     get :xml, on: :member, defaults: { format: :xml }

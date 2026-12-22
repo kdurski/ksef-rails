@@ -1,0 +1,70 @@
+#!/bin/sh
+set -eu
+
+root=$(cd "$(dirname "$0")/.." && pwd)
+label=local.ksef.dev
+domain="gui/$(id -u)"
+service="$domain/$label"
+agents="$HOME/Library/LaunchAgents"
+plist="$agents/$label.plist"
+
+case "${1:-}" in
+  status)  exec launchctl list "$label" ;;
+  stop)    exec launchctl bootout "$service" ;;
+  restart) exec launchctl kill SIGTERM "$service" ;;
+  install|start) ;;
+  *) echo "Usage: $0 install|start|status|restart|stop" >&2; exit 1 ;;
+esac
+
+if launchctl print "$service" >/dev/null 2>&1; then
+  echo "Already loaded. Run $0 stop before reinstalling." >&2
+  exit 1
+fi
+
+if [ "$1" = start ]; then
+  port=$(plutil -extract EnvironmentVariables.PORT raw "$plist")
+else
+  port=${PORT:-4000}
+fi
+if /usr/sbin/lsof -nP -iTCP:"$port" -sTCP:LISTEN >/dev/null; then
+  echo "Port $port is in use. Stop the existing server first." >&2
+  exit 1
+fi
+
+if [ "$1" = install ]; then
+  asdf_bin=$(command -v asdf) || { echo "Install asdf before installing the service." >&2; exit 1; }
+  data_dir=${ASDF_DATA_DIR:-"$HOME/.asdf"}
+  umask 077
+  mkdir -p "$agents" "$root/log"
+  # launchd opens these streams before applying the job's umask.
+  touch "$root/log/launchd.log"
+  chmod 600 "$root/log/launchd.log"
+  tmp=$(mktemp "$agents/$label.XXXXXX")
+  trap 'unlink "$tmp"' EXIT
+  plutil -create xml1 "$tmp"
+  plist_insert() { plutil -insert "$@" "$tmp"; }
+  plist_insert Label -string "$label"
+  plist_insert WorkingDirectory -string "$root"
+  plist_insert ProgramArguments -array
+  plist_insert ProgramArguments.0 -string "$root/bin/dev"
+  plist_insert ProgramArguments.1 -string "-p"
+  plist_insert ProgramArguments.2 -string "$port"
+  plist_insert EnvironmentVariables -dictionary
+  plist_insert EnvironmentVariables.PORT -string "$port"
+  plist_insert EnvironmentVariables.RAILS_ENV -string development
+  plist_insert EnvironmentVariables.HOME -string "$HOME"
+  plist_insert EnvironmentVariables.LANG -string en_US.UTF-8
+  plist_insert EnvironmentVariables.ASDF_DATA_DIR -string "$data_dir"
+  plist_insert EnvironmentVariables.PATH -string "$data_dir/shims:$(dirname "$asdf_bin"):/usr/bin:/bin:/usr/sbin:/sbin"
+  plist_insert RunAtLoad -bool true
+  plist_insert KeepAlive -bool true
+  plist_insert ThrottleInterval -integer 15
+  plist_insert Umask -integer 63 # 077 in octal, so new logs and databases are private.
+  plist_insert StandardOutPath -string "$root/log/launchd.log"
+  plist_insert StandardErrorPath -string "$root/log/launchd.log"
+  plutil -lint "$tmp"
+  mv "$tmp" "$plist"
+  trap - EXIT
+fi
+
+exec launchctl bootstrap "$domain" "$plist"

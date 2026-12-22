@@ -1,0 +1,14 @@
+<% previous = direction == :previous %>
+<% label = previous ? "Previous month" : "Next month" %>
+<% path = month && (local_assigns[:dashboard] ? root_path(year: month.year, month: month.month) : invoices_path(range: "month", year: month.year, month: month.month)) %>
+<%= tag.a href: path,
+          role: "link", aria: { label: label, disabled: month.nil? },
+          title: month && "#{label} · #{month.strftime('%B %Y')}",
+          data: { turbo_prefetch: false },
+          class: class_names("inline-flex w-10 shrink-0 items-center justify-center border-gray-200 transition-colors",
+                             previous ? "rounded-l-xl border-r" : "rounded-r-xl border-l",
+                             month ? "text-gray-600 hover:bg-indigo-50 hover:text-indigo-700" : "cursor-not-allowed bg-gray-50 text-gray-300") do %>
+  <svg class="h-5 w-5" aria-hidden="true" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+    <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="<%= previous ? "m15 18-6-6 6-6" : "m9 6 6 6-6 6" %>" />
+  </svg>
+<% end %>

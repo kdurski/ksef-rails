@@ -3,6 +3,19 @@
 require "test_helper"
 
 class KsefAuthenticateSessionJobTest < ActiveJob::TestCase
+  def test_sign_in_respects_the_shared_authentication_cooldown
+    login_request = KsefLoginRequest.create!(nip: "1111111111", seed_token: "sample", host: "api.example")
+    limiter = Ksef::ApiRateLimiter.new(host: "api.example", nip: "2222222222")
+    assert_raises(Ksef::ApiRateLimiter::LimitExceeded) { limiter.throttle!("POST /auth/challenge", "30") }
+
+    KsefAuthenticateSessionJob.perform_now(login_request.id)
+
+    assert_predicate login_request.reload, :failed?
+    assert_includes login_request.error_message, "Try again after"
+    assert_nil login_request.seed_token
+    assert_not_requested :any, %r{\Ahttps://api\.example/}
+  end
+
   def test_marks_login_request_as_succeeded
     login_request = KsefLoginRequest.create!(
       nip: "1111111111",

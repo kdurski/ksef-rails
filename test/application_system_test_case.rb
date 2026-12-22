@@ -12,4 +12,12 @@ class ApplicationSystemTestCase < ActionDispatch::SystemTestCase
     options.add_argument("--window-size=1400,1400")
     options.binary = ENV["CHROME_BIN"] if ENV["CHROME_BIN"].present?
   end
+
+  def teardown
+    page.raise_server_error!
+  ensure
+    # Chrome 159 rejects Capybara 3.40's wildcard storage reset. Start each test with a fresh browser.
+    page.quit
+    super
+  end
 end

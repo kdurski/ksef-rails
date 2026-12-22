@@ -1,0 +1,35 @@
+<section class="relative isolate flex min-w-0 flex-col justify-between overflow-hidden rounded-2xl bg-linear-to-br from-indigo-600 via-indigo-700 to-indigo-950 p-6 text-white shadow-sm lg:col-span-2">
+  <svg aria-hidden="true" viewBox="0 0 320 280" class="pointer-events-none absolute -top-20 -right-20 -z-10 w-80 fill-none stroke-indigo-200/20">
+    <% 12.times do |i| %>
+      <circle cx="238" cy="50" r="<%= 80 + 10 * i %>" />
+    <% end %>
+  </svg>
+  <div class="mb-5 flex flex-wrap items-center justify-between gap-2">
+    <h3 class="text-sm font-medium text-indigo-100">Gross purchases</h3>
+    <span class="rounded-full bg-white/15 px-3 py-1 text-xs font-medium"><%= pluralize(dashboard.count, "invoice") %></span>
+  </div>
+  <div class="space-y-5">
+    <% dashboard.totals.each do |total| %>
+      <div class="wrap-anywhere tabular-nums">
+        <div class="text-3xl font-semibold tracking-tight sm:text-4xl">
+          <%= invoice_amount(total.gross) %> <span class="text-lg font-medium text-indigo-200"><%= total.currency %></span>
+        </div>
+        <dl class="mt-5 grid grid-cols-2 gap-3 border-t border-white/20 pt-4">
+          <% { "Net" => total.net, "VAT" => total.vat }.each do |label, amount| %>
+            <div>
+              <dt class="text-xs font-medium text-indigo-200"><%= label %></dt>
+              <dd class="mt-1 text-lg font-semibold"><%= invoice_amount(amount) %></dd>
+            </div>
+          <% end %>
+        </dl>
+      </div>
+    <% end %>
+    <% if dashboard.unknown_currency_count.positive? %>
+      <p class="text-sm text-indigo-100">Excluded from totals · <%= pluralize(dashboard.unknown_currency_count, "invoice") %> without currency</p>
+    <% end %>
+    <% if dashboard.count.zero? %>
+      <h4 class="text-2xl font-semibold">No local invoices for this month</h4>
+      <p class="mt-2 text-sm text-indigo-100">Choose another month or open the invoice list to sync these dates.</p>
+    <% end %>
+  </div>
+</section>

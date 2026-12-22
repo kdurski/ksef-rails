@@ -125,6 +125,14 @@ module ActiveSupport
   class TestCase
     setup do
       RatatuiRuby.current_test_instance = self
+      @original_default_locale = I18n.default_locale
+      @original_locale = I18n.locale
+    end
+
+    # TUI setup changes both values. Keep web pluralization independent of test order.
+    teardown do
+      I18n.default_locale = @original_default_locale
+      I18n.locale = @original_locale
     end
   end
 end

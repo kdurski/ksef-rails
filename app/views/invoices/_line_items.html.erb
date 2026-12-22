@@ -1,0 +1,69 @@
+<section class="overflow-hidden rounded-xl border border-gray-200 bg-white shadow-sm">
+  <h3 class="px-5 py-4 font-semibold text-gray-900">Line Items</h3>
+  <div class="overflow-x-auto">
+    <table class="w-full text-right text-sm whitespace-nowrap tabular-nums">
+      <thead class="border-y border-gray-200 bg-gray-50 text-gray-600">
+        <tr>
+          <th class="py-3 pl-5 text-left">#</th>
+          <th class="px-3 py-3 text-left">Description</th>
+          <th class="px-3 py-3">Qty</th>
+          <th class="px-3 py-3">Unit price</th>
+          <th class="px-3 py-3">VAT rate</th>
+          <th class="px-3 py-3">Net</th>
+          <th class="px-3 py-3">VAT</th>
+          <th class="py-3 pr-5 pl-3">Gross</th>
+        </tr>
+      </thead>
+      <tbody class="divide-y divide-gray-100">
+        <% @preview.line_groups.each do |group| %>
+          <% group.each do |line| %>
+            <% item = line.source %>
+            <tr>
+              <td class="py-3 pl-5 text-left text-gray-500"><%= item["position"] %></td>
+              <td class="min-w-40 px-3 py-3 text-left font-medium whitespace-normal wrap-anywhere">
+                <% if line.before? || group.size == 2 %>
+                  <span class="block text-xs text-amber-800"><%= line.before? ? "Before correction" : "After correction" %></span>
+                <% end %>
+                <%= item["description"] %>
+                <% if item["index"] %><span class="block text-xs font-normal text-gray-500">Index <%= item["index"] %></span><% end %>
+              </td>
+              <td class="px-3 py-3"><%= item["quantity"] %> <%= item["unit"] %></td>
+              <td class="px-3 py-3">
+                <% if item["unitPrice"] %><div><%= item["unitPrice"] %> <span class="text-xs text-gray-500">net</span></div><% end %>
+                <% if item["grossUnitPrice"] %><div><%= item["grossUnitPrice"] %> <span class="text-xs text-gray-500">gross</span></div><% end %>
+                <% unless item["unitPrice"] || item["grossUnitPrice"] %>—<% end %>
+              </td>
+              <td class="px-3 py-3"><%= invoice_rate(item["vatRate"]) %></td>
+              <% line.amounts.each do |key, amount| %>
+                <td class="px-3 py-3 last:pr-5 last:font-medium">
+                  <%= invoice_amount(amount) %><% if line.calculated?(key) %><sup class="text-indigo-700" title="Calculated">*</sup><% end %>
+                </td>
+              <% end %>
+            </tr>
+          <% end %>
+          <% if group.size == 2 %>
+            <tr class="bg-amber-50 font-medium text-amber-950">
+              <td colspan="5" class="px-3 py-2">Difference</td>
+              <% group.last.difference_from(group.first).each_value do |amount| %>
+                <td class="px-3 py-2 last:pr-5"><%= invoice_amount(amount) %></td>
+              <% end %>
+            </tr>
+          <% end %>
+        <% end %>
+      </tbody>
+      <tfoot class="border-t border-gray-200 bg-gray-50 font-bold text-gray-900">
+        <tr>
+          <td colspan="5" class="px-3 py-4 font-medium text-gray-600"><%= @preview.correction? ? "Correction total" : "Totals" %></td>
+          <td class="px-3 py-4"><%= invoice_amount(@invoice.net_amount) %></td>
+          <td class="px-3 py-4"><%= invoice_amount(@invoice.vat_amount) %></td>
+          <td class="py-4 pr-5 pl-3"><%= invoice_amount(@invoice.gross_amount) %> <%= @invoice.currency %></td>
+        </tr>
+      </tfoot>
+    </table>
+  </div>
+  <% if @preview.calculated? %>
+    <p class="border-t border-gray-200 px-5 py-3 text-xs text-gray-600">
+      <span class="font-bold text-indigo-700">*</span> Calculated from line amounts or VAT rate. Rounding may differ from invoice totals.
+    </p>
+  <% end %>
+</section>

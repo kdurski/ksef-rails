@@ -46,6 +46,7 @@ class KsefLoginRequest < ApplicationRecord
   private
 
   def broadcast_status_change
-    LoginRequestStatusChannel.broadcast_to(self, status_payload)
+    # A failed notification must not undo the sign-in. The browser also polls the saved status.
+    Rails.error.handle { LoginRequestStatusChannel.broadcast_to(self, status_payload) }
   end
 end

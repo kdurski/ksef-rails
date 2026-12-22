@@ -7,14 +7,21 @@ class SessionsController < ApplicationController
   end
 
   def create
-    payload = login_payload
-    if payload.nil?
-      render :new, status: :unprocessable_entity
+    profile = selected_profile
+    unless profile
+      flash.now[:alert] = "Select a configured profile to access local invoices."
+      render :new, status: :unprocessable_content
       return
     end
 
-    login_request = KsefLoginRequest.create!(payload)
-    KsefAuthenticateSessionJob.perform_later(login_request.id)
+    login_request = KsefLoginRequest.create!(
+      profile_id: profile.id, profile_name: profile.name, nip: profile.nip, seed_token: profile.token, host: profile.host
+    )
+    unless enqueue_job(KsefAuthenticateSessionJob, login_request.id)
+      login_request.complete_failure!("Could not queue sign-in. Please try again.")
+      redirect_to new_session_path, alert: login_request.error_message, status: :see_other
+      return
+    end
 
     session[:pending_login_request_id] = login_request.id
     redirect_to session_path(login_request)
@@ -56,19 +63,17 @@ class SessionsController < ApplicationController
   private
 
   def resolve_layout
-    session[:ksef_token].blank? ? "auth" : "application"
+    session[:ksef_profile_id].present? && session_valid? ? "application" : "auth"
   end
 
   def set_authenticated_session!(login_request)
     reset_session
 
-    session[:ksef_token] = login_request.access_token
     session[:ksef_session_until] = login_request.access_token_valid_until
     session[:ksef_nip] = login_request.nip
     session[:ksef_host] = login_request.host
     session[:ksef_profile_id] = login_request.profile_id
-    session[:ksef_profile_name] = login_request.profile_name || "Manual Auth"
-    session[:ksef_environment] = login_request.host.to_s.include?("test") ? "test" : "prod"
+    session[:ksef_profile_name] = login_request.profile_name
   end
 
   def load_profiles
@@ -83,41 +88,10 @@ class SessionsController < ApplicationController
     redirect_to new_session_path, alert: "Login request expired"
   end
 
-  def login_payload
-    profile = selected_profile
-    if profile
-      return {
-        profile_id: profile.id,
-        profile_name: profile.name,
-        nip: profile.nip,
-        seed_token: profile.token,
-        host: profile.host
-      }
-    end
-
-    nip = params[:nip].to_s
-    token = params[:token].to_s
-    if nip.blank? || token.blank?
-      flash.now[:alert] = "NIP and Token are required"
-      return nil
-    end
-
-    {
-      profile_name: "Manual Auth",
-      nip: nip,
-      seed_token: token,
-      host: Profile.default_host
-    }
-  end
-
   def selected_profile
     key = params[:profile_id].presence || params[:profile_name].presence
     return nil if key.blank?
 
-    profile = Profile.find_by(id: key) || Profile.find_by(name: key)
-    return profile if profile
-
-    flash.now[:alert] = "Profile not found"
-    nil
+    @profiles.find { |profile| profile.id == key } || @profiles.find { |profile| profile.name == key }
   end
 end

@@ -14,12 +14,12 @@ gem "importmap-rails"
 gem "turbo-rails"
 # Hotwire's modest JavaScript framework [https://stimulus.hotwired.dev]
 gem "stimulus-rails"
-# Use Tailwind CSS [https://github.com/rails/tailwindcss-rails]
-gem "tailwindcss-rails"
 # Build JSON APIs with ease [https://github.com/rails/jbuilder]
 gem "jbuilder"
 # Ruby 3.4+ ships CSV as a bundled gem, so declare it explicitly for invoice exports.
 gem "csv"
+# Invoice XML is parsed in the web and terminal clients.
+gem "rexml", require: false
 
 # Use Active Model has_secure_password [https://guides.rubyonrails.org/active_model_basics.html#securepassword]
 # gem "bcrypt", "~> 3.1.7"
@@ -32,19 +32,22 @@ gem "solid_cable"
 # Reduces boot times through caching; required in config/boot.rb
 gem "bootsnap", require: false
 
-# Deploy this application anywhere as a Docker container [https://kamal-deploy.org]
-gem "kamal", require: false
-
 # Add HTTP asset caching/compression and X-Sendfile acceleration to Puma [https://github.com/basecamp/thruster/]
 gem "thruster", require: false
 
-# Use Active Storage variants [https://guides.rubyonrails.org/active_storage_overview.html#transforming-images]
-gem "image_processing", "~> 1.2"
+# ImageProcessing 2 requires an explicit backend for Active Storage variants.
+gem "image_processing", "~> 2.0"
+gem "ruby-vips", require: false
 
-# Support for TUI
-gem "ratatui_ruby", "~> 1.3"
+# Test helpers stub RatatuiRuby during Rails boot.
+group :tui, :test do
+  gem "ratatui_ruby", "~> 1.3"
+end
 
 group :development, :test do
+  # The Docker build runs the native Tailwind CLI in a separate stage.
+  gem "tailwindcss-rails"
+
   # See https://guides.rubyonrails.org/debugging_rails_applications.html#debugging-with-the-debug-gem
   gem "debug", require: "debug/prelude"
 
@@ -61,6 +64,7 @@ end
 group :development do
   # Use console on exceptions pages [https://github.com/rails/web-console]
   gem "foreman"
+  gem "kamal", require: false
   gem "web-console"
 end
 

@@ -48,6 +48,33 @@ module Invoices
       assert_equal "March 2026", filter.trigger_label
     end
 
+    def test_selected_month_includes_leap_day_and_keeps_its_year
+      filter = DateFilter.new({ range: "month", year: "2024", month: "2" }, today: Date.new(2026, 4, 18))
+
+      assert_equal Date.new(2024, 2, 1), filter.from_date
+      assert_equal Date.new(2024, 2, 29), filter.to_date
+      assert_equal "February 2024", filter.trigger_label
+      assert_equal({ range: "month", year: 2024, month: 2 }, filter.request_params)
+    end
+
+    def test_selected_current_month_ends_today
+      filter = DateFilter.new({ range: "month", year: "2026", month: "4" }, today: Date.new(2026, 4, 18))
+
+      assert_equal Date.new(2026, 4, 1), filter.from_date
+      assert_equal Date.new(2026, 4, 18), filter.to_date
+      assert_equal "April 2026 to date", filter.trigger_label
+    end
+
+    def test_invalid_or_unavailable_months_cannot_be_queried
+      [ [ 2021, 12 ], [ 2026, 5 ], [ 2025, 13 ], [ 2025, 0 ], [ 2025, nil ], [ "2025x", 1 ] ].each do |year, month|
+        filter = DateFilter.new({ range: "month", year:, month: }, today: Date.new(2026, 4, 18))
+
+        refute_predicate filter, :valid?
+        assert_nil filter.query_params
+        assert_equal "month", filter.request_params[:range]
+      end
+    end
+
     def test_valid_manual_range_resolves_to_custom
       filter = DateFilter.new(
         { "range" => "custom", "from_date" => "2026-02-01", "to_date" => "2026-02-15" },
@@ -100,7 +127,7 @@ module Invoices
           dateRange: {
             dateType: "PermanentStorage",
             from: Date.new(2026, 3, 1).beginning_of_day.iso8601,
-            to: Date.new(2026, 3, 31).end_of_day.iso8601
+            to: Date.new(2026, 3, 31).end_of_day.iso8601(6)
           }
         },
         filter.query_params

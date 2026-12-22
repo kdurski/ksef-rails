@@ -1,0 +1,8 @@
+<dl class="divide-y divide-gray-100 text-sm">
+  <% fields.each do |label, value| %>
+    <div class="grid gap-1 py-2 sm:grid-cols-[minmax(8rem,35%)_1fr] sm:gap-4">
+      <dt class="text-gray-500 wrap-anywhere"><%= label %></dt>
+      <dd class="whitespace-pre-line wrap-anywhere font-medium text-gray-900"><%= value %></dd>
+    </div>
+  <% end %>
+</dl>

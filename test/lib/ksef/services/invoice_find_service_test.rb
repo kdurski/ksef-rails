@@ -15,11 +15,6 @@ class InvoiceFindServiceTest < ActiveSupport::TestCase
     end
   end
 
-  def setup
-    # Defines Ksef::InvoiceError used by service classes.
-    Ksef::Models::Invoice
-  end
-
   def test_call_escapes_ksef_number_and_maps_xml
     client = FakeClient.new("<Invoice/>")
     mapper = Minitest::Mock.new

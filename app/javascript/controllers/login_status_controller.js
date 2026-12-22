@@ -11,7 +11,12 @@ export default class extends Controller {
   connect() {
     this.active = true
     this.completed = false
-    this.startSubscription()
+    this.subscription = consumer.subscriptions.create(
+      { channel: "LoginRequestStatusChannel", login_request_id: this.loginRequestIdValue },
+      { received: (payload) => this.handlePayload(payload) }
+    )
+    // Login may finish before the subscription is ready or during a reconnect.
+    this.fallbackTimer = setInterval(() => this.checkStatus(), 3000)
     this.checkStatus()
   }
 
@@ -19,33 +24,6 @@ export default class extends Controller {
     this.active = false
     this.stopFallback()
     this.subscription?.unsubscribe()
-  }
-
-  startSubscription() {
-    this.subscription = consumer.subscriptions.create(
-      { channel: "LoginRequestStatusChannel", login_request_id: this.loginRequestIdValue },
-      {
-        connected: () => {
-          this.stopFallback()
-        },
-        disconnected: () => {
-          if (!this.active || this.completed) return
-          this.startFallback()
-        },
-        received: (payload) => {
-          this.handlePayload(payload)
-        }
-      }
-    )
-  }
-
-  startFallback() {
-    if (this.fallbackTimer) return
-
-    this.fallbackTimer = setInterval(() => {
-      if (!this.active || this.completed) return
-      this.checkStatus()
-    }, 2000)
   }
 
   stopFallback() {
@@ -56,10 +34,13 @@ export default class extends Controller {
   }
 
   async checkStatus() {
+    if (!this.active || this.completed || this.checking) return
+    this.checking = true
     try {
       const response = await fetch(this.statusUrlValue, {
         headers: { Accept: "application/json" }
       })
+      if (!this.active || this.completed) return
       if (!response.ok) {
         this.showError("Could not check login status.")
         return
@@ -68,11 +49,15 @@ export default class extends Controller {
       const payload = await response.json()
       this.handlePayload(payload)
     } catch (_error) {
-      this.showError("Temporary connection issue while checking status.")
+      if (this.active && !this.completed) this.showError("Temporary connection issue while checking status.")
+    } finally {
+      this.checking = false
     }
   }
 
   handlePayload(payload) {
+    if (!this.active || this.completed) return
+    this.errorBoxTarget.classList.add("hidden")
     this.stateTarget.textContent = this.humanStatus(payload.status)
 
     if (payload.status === "succeeded" && payload.finalize_url) {

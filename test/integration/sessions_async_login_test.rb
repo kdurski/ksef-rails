@@ -47,6 +47,23 @@ class SessionsAsyncLoginTest < ActionDispatch::IntegrationTest
     assert_redirected_to session_path(login_request)
   end
 
+  def test_only_configured_profiles_can_sign_in_to_local_data
+    assert_no_enqueued_jobs do
+      post sessions_path, params: { nip: "1111111111", token: "other-token" }
+      assert_response :unprocessable_content
+      assert_includes response.body, "Select a configured profile"
+    end
+  end
+
+  def test_queue_failure_clears_the_login_secret_and_returns_to_sign_in
+    KsefAuthenticateSessionJob.stub(:perform_later, ->(*) { raise SolidQueue::Job::EnqueueError }) do
+      post sessions_path, params: { profile_id: "hento-testowe" }
+    end
+    assert_redirected_to new_session_path
+    assert_predicate KsefLoginRequest.last, :failed?
+    assert_nil KsefLoginRequest.last.seed_token
+  end
+
   def test_status_returns_pending_then_finalize_authenticates_session
     post sessions_path, params: { profile_id: "hento-testowe" }
     login_request = KsefLoginRequest.last
@@ -58,12 +75,13 @@ class SessionsAsyncLoginTest < ActionDispatch::IntegrationTest
     login_request.complete_success!(
       access_token: "session-token",
       refresh_token: "refresh-token",
-      valid_until: "2026-02-20T10:00:00Z",
-      refresh_token_valid_until: "2026-02-21T10:00:00Z"
+      valid_until: 15.minutes.from_now.iso8601,
+      refresh_token_valid_until: 1.day.from_now.iso8601
     )
 
     get finalize_session_path(login_request)
     assert_redirected_to root_path
+    assert_nil session[:ksef_token]
 
     follow_redirect!
     assert_response :success
@@ -84,8 +102,8 @@ class SessionsAsyncLoginTest < ActionDispatch::IntegrationTest
     login_request.complete_success!(
       access_token: "session-token",
       refresh_token: "refresh-token",
-      valid_until: "2026-02-20T10:00:00Z",
-      refresh_token_valid_until: "2026-02-21T10:00:00Z"
+      valid_until: 15.minutes.from_now.iso8601,
+      refresh_token_valid_until: 1.day.from_now.iso8601
     )
 
     get finalize_session_path(login_request)

@@ -36,7 +36,8 @@ module Ksef
       access_token: nil,
       refresh_token: nil,
       access_token_valid_until: nil,
-      refresh_token_valid_until: nil
+      refresh_token_valid_until: nil,
+      rate_limiter: nil
     )
       config ||= Ksef.config
 
@@ -50,6 +51,7 @@ module Ksef
       @refresh_token = refresh_token
       @access_token_valid_until = access_token_valid_until
       @refresh_token_valid_until = refresh_token_valid_until
+      @rate_limiter = rate_limiter
     end
 
     # Perform a POST request to the KSeF API
@@ -116,8 +118,16 @@ module Ksef
       error = nil
 
       begin
-        parsed_response, response, error = perform_request_with_retries(http, req, response_format)
+        parsed_response, response, error = perform_request_with_retries(
+          http,
+          req,
+          response_format,
+          "#{method.to_s.upcase} #{path}"
+        )
         parsed_response
+      rescue => e
+        error = e
+        raise
       ensure
         log_api_request(
           start_time: start_time,
@@ -131,11 +141,15 @@ module Ksef
       end
     end
 
-    def perform_request_with_retries(http, req, response_format)
+    def perform_request_with_retries(http, req, response_format, rate_limit_request_type)
       retries = 0
 
       begin
+        reserve_rate_limit_slot!(rate_limit_request_type)
         response = http.request(req)
+        if @rate_limiter && response.code.to_i == 429
+          @rate_limiter.throttle!(rate_limit_request_type, response["Retry-After"])
+        end
         raise ServerError.new(response) if response.code.to_i >= 500
 
         [ parse_response(response, response_format: response_format), response, nil ]
@@ -178,12 +192,26 @@ module Ksef
 
     def build_http(uri)
       http = Net::HTTP.new(uri.host, uri.port)
+      # Each retry must reserve a new slot, including transport errors on GET.
+      http.max_retries = 0 if @rate_limiter
       http.use_ssl = true
       http.verify_mode = OpenSSL::SSL::VERIFY_PEER
       http.open_timeout = @open_timeout.to_i
       http.read_timeout = @read_timeout.to_i
       http.write_timeout = @write_timeout.to_i
       http
+    end
+
+    def reserve_rate_limit_slot!(request_type)
+      @rate_limiter&.reserve!(request_type)
+    rescue Ksef::ApiRateLimiter::LimitExceeded => e
+      # Reuse the authenticated session for a short per-second pause.
+      # A longer wait, or a second denial, goes back to Solid Queue.
+      delay = e.retry_at - Time.current
+      raise if delay > 1
+
+      sleep([ delay, 0 ].max + 0.05)
+      @rate_limiter.reserve!(request_type)
     end
 
     def build_headers(method, token, accept)
@@ -206,7 +234,12 @@ module Ksef
       return { "error" => "Empty response (HTTP #{response.code})" } if response.body.nil? || response.body.empty?
 
       if response_format == :xml && response.is_a?(Net::HTTPSuccess)
-        return response.body
+        # Net::HTTP may return binary strings even when the XML bytes are UTF-8.
+        # Keep the original bytes intact for storage and subsequent downloads.
+        xml = response.body.dup.force_encoding(Encoding::UTF_8)
+        return { "error" => "Invalid UTF-8 in invoice XML" } unless xml.valid_encoding?
+
+        return xml
       end
 
       parsed = JSON.parse(response.body)

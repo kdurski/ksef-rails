@@ -1,77 +1,59 @@
 # syntax=docker/dockerfile:1
 # check=error=true
 
-# This Dockerfile is designed for production, not development. Use with Kamal or build'n'run by hand:
-# docker build -t ksef .
-# docker run -d -p 80:80 -e RAILS_MASTER_KEY=<value from config/master.key> --name ksef ksef
+ARG RUBY_VERSION=4.0.10
+# Tailwind's standalone compiler cannot run under x86 emulation on Apple Silicon.
+# Build CSS natively, using the same CLI release as the Rails development watcher.
+FROM --platform=$BUILDPLATFORM docker.io/library/ruby:$RUBY_VERSION-slim-trixie AS css
+WORKDIR /src
+COPY Gemfile.lock ./
+RUN gem install --no-document tailwindcss-ruby -v "$(awk -F '[(-]' '/^    tailwindcss-ruby / { print $3; exit }' Gemfile.lock)"
+COPY app/ app/
+RUN tailwindcss -i app/assets/tailwind/application.css -o /tailwind.css --minify
 
-# For a containerized dev environment, see Dev Containers: https://guides.rubyonrails.org/getting_started_with_devcontainer.html
+FROM docker.io/library/ruby:$RUBY_VERSION-slim-trixie AS base
 
-# Make sure RUBY_VERSION matches the Ruby version in .ruby-version
-ARG RUBY_VERSION=4.0.1
-FROM docker.io/library/ruby:$RUBY_VERSION-slim AS base
-
-# Rails app lives here
 WORKDIR /rails
+ENV RAILS_ENV=production \
+    BUNDLE_DEPLOYMENT=1 \
+    BUNDLE_PATH=/usr/local/bundle \
+    BUNDLE_WITHOUT=development:test:tui \
+    HTTP_PORT=8080 \
+    LOG_REQUESTS=false
 
-# Install base packages
 RUN apt-get update -qq && \
-    apt-get install --no-install-recommends -y curl libjemalloc2 libvips sqlite3 && \
+    apt-get install --no-install-recommends -y ca-certificates curl libjemalloc2 libvips42t64 sqlite3 && \
     ln -s /usr/lib/$(uname -m)-linux-gnu/libjemalloc.so.2 /usr/local/lib/libjemalloc.so && \
-    rm -rf /var/lib/apt/lists /var/cache/apt/archives
+    rm -rf /var/lib/apt/lists/*
 
-# Set production environment variables and enable jemalloc for reduced memory usage and latency.
-ENV RAILS_ENV="production" \
-    BUNDLE_DEPLOYMENT="1" \
-    BUNDLE_PATH="/usr/local/bundle" \
-    BUNDLE_WITHOUT="development" \
-    LD_PRELOAD="/usr/local/lib/libjemalloc.so"
+ENV LD_PRELOAD=/usr/local/lib/libjemalloc.so
 
-# Throw-away build stage to reduce size of final image
 FROM base AS build
-
-# Install packages needed to build gems
 RUN apt-get update -qq && \
-    apt-get install --no-install-recommends -y build-essential git libyaml-dev pkg-config && \
-    rm -rf /var/lib/apt/lists /var/cache/apt/archives
+    apt-get install --no-install-recommends -y build-essential libssl-dev libyaml-dev pkg-config && \
+    rm -rf /var/lib/apt/lists/*
 
-# Install application gems
-COPY vendor/* ./vendor/
-COPY Gemfile Gemfile.lock ./
-
-RUN bundle install && \
-    rm -rf ~/.bundle/ "${BUNDLE_PATH}"/ruby/*/cache "${BUNDLE_PATH}"/ruby/*/bundler/gems/*/.git && \
-    # -j 1 disable parallel compilation to avoid a QEMU bug: https://github.com/rails/bootsnap/issues/495
+COPY .tool-versions Gemfile Gemfile.lock ./
+RUN test "$(ruby -e 'print RUBY_VERSION')" = "$(awk '$1 == "ruby" {print $2}' .tool-versions)" && \
+    bundle install && \
+    rm -rf ~/.bundle/ "${BUNDLE_PATH}"/ruby/*/cache && \
     bundle exec bootsnap precompile -j 1 --gemfile
 
-# Copy application code
 COPY . .
+COPY --from=css /tailwind.css app/assets/builds/tailwind.css
+RUN rm app/assets/tailwind/application.css && \
+    bundle exec bootsnap precompile -j 1 app/ lib/ && \
+    SECRET_KEY_BASE_DUMMY=1 ./bin/rails assets:precompile && \
+    rm -f tmp/local_secret.txt && \
+    mkdir -p storage tmp/pids log && chmod 700 storage
 
-# Precompile bootsnap code for faster boot times.
-# -j 1 disable parallel compilation to avoid a QEMU bug: https://github.com/rails/bootsnap/issues/495
-RUN bundle exec bootsnap precompile -j 1 app/ lib/
-
-# Precompiling assets for production without requiring secret RAILS_MASTER_KEY
-RUN SECRET_KEY_BASE_DUMMY=1 ./bin/rails assets:precompile
-
-
-
-
-# Final stage for app image
 FROM base
-
-# Run and own only the runtime files as a non-root user for security
 RUN groupadd --system --gid 1000 rails && \
-    useradd rails --uid 1000 --gid 1000 --create-home --shell /bin/bash
+    useradd --uid 1000 --gid 1000 --create-home rails
+COPY --from=build /usr/local/bundle /usr/local/bundle
+COPY --from=build --chown=rails:rails /rails /rails
 USER 1000:1000
 
-# Copy built artifacts: gems, application
-COPY --chown=rails:rails --from=build "${BUNDLE_PATH}" "${BUNDLE_PATH}"
-COPY --chown=rails:rails --from=build /rails /rails
-
-# Entrypoint prepares the database.
 ENTRYPOINT ["/rails/bin/docker-entrypoint"]
-
-# Start server via Thruster by default, this can be overwritten at runtime
-EXPOSE 80
+EXPOSE 8080
 CMD ["./bin/thrust", "./bin/rails", "server"]

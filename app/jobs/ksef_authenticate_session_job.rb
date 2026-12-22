@@ -11,7 +11,8 @@ class KsefAuthenticateSessionJob < ApplicationJob
     return unless login_request.pending?
 
     logger_service = Ksef::DbLogger.new
-    client = Ksef::Client.new(host: login_request.host, logger: logger_service)
+    limiter = Ksef::ApiRateLimiter.new(host: login_request.host, nip: login_request.nip)
+    client = Ksef::Client.new(host: login_request.host, logger: logger_service, rate_limiter: limiter)
     auth = Ksef::Auth.new(client: client, nip: login_request.nip, access_token: login_request.seed_token)
 
     tokens = auth.authenticate
@@ -19,6 +20,8 @@ class KsefAuthenticateSessionJob < ApplicationJob
     login_request.complete_success!(tokens)
   rescue ActiveRecord::RecordNotFound
     raise
+  rescue Ksef::ApiRateLimiter::LimitExceeded => e
+    login_request.complete_failure!("KSeF sign-in rate limit reached. Try again after #{e.retry_at.in_time_zone.strftime('%H:%M:%S')}.")
   rescue Ksef::AuthError, ArgumentError => e
     login_request&.complete_failure!(e.message)
   rescue => e

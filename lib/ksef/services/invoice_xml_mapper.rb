@@ -6,6 +6,14 @@ require "rexml/document"
 module Ksef
   module Services
     class InvoiceXmlMapper
+      # FA(3) splits zero-rated sales into three subtotals. P_14_*W is VAT
+      # converted to PLN, so counting it again would mix currencies.
+      FA_NET_FIELDS = %w[
+        P_13_1 P_13_2 P_13_3 P_13_4 P_13_5 P_13_6 P_13_6_1 P_13_6_2 P_13_6_3
+        P_13_7 P_13_8 P_13_9 P_13_10 P_13_11
+      ].freeze
+      FA_VAT_FIELDS = %w[P_14_1 P_14_2 P_14_3 P_14_4 P_14_5].freeze
+
       def initialize(ksef_number:)
         @ksef_number = ksef_number
       end
@@ -27,19 +35,26 @@ module Ksef
         }.compact
 
         gross_amount_node = node_from_paths(doc, [ %w[Invoice LegalMonetaryTotal TaxInclusiveAmount], %w[Fa P_15] ])
-        net_amount = sum_amount_by_local_name_pattern(doc.root, /^P_13_\d+$/) ||
+        fa = node_from_paths(doc, [ %w[Fa] ])
+        net_amount = sum_fa_fields(fa, FA_NET_FIELDS) ||
           text_from_paths(doc, [ %w[Invoice LegalMonetaryTotal TaxExclusiveAmount] ])
-        vat_amount = sum_amount_by_local_name_pattern(doc.root, /^P_14_\d+$/) ||
+        vat_amount = sum_fa_fields(fa, FA_VAT_FIELDS) ||
           text_from_paths(doc, [ %w[Invoice TaxTotal TaxAmount] ])
 
-        {
+        data = {
           "ksefNumber" => @ksef_number,
           "invoiceNumber" => text_from_paths(doc, [ %w[Fa P_2], %w[Invoice ID] ]),
           "invoiceType" => text_from_paths(doc, [ %w[Fa RodzajFaktury], %w[Invoice InvoiceTypeCode] ]),
           "issueDate" => text_from_paths(doc, [ %w[Fa P_1], %w[Invoice IssueDate] ]),
           "invoicingDate" => text_from_paths(doc, [ %w[Fa P_6], %w[Invoice TaxPointDate] ]),
-          "paymentDueDate" => text_from_paths(doc, [ %w[Fa TerminPlatnosci], %w[Fa P_18A], %w[Invoice PaymentMeans PaymentDueDate] ]),
-          "paymentMethod" => text_from_paths(doc, [ %w[Fa FormaPlatnosci], %w[Fa P_18B], %w[Invoice PaymentMeans PaymentMeansCode] ]),
+          "paymentDueDate" => text_from_paths(doc, [
+            %w[Fa Platnosc TerminPlatnosci Termin], %w[Fa TerminPlatnosci], %w[Fa P_18A],
+            %w[Invoice DueDate], %w[Invoice PaymentMeans PaymentDueDate]
+          ]),
+          "paymentMethod" => text_from_paths(doc, [
+            %w[Fa Platnosc FormaPlatnosci], %w[Fa Platnosc OpisPlatnosci],
+            %w[Fa FormaPlatnosci], %w[Fa P_18B], %w[Invoice PaymentMeans PaymentMeansCode]
+          ]),
           "netAmount" => net_amount,
           "grossAmount" => text_for_node(gross_amount_node),
           "vatAmount" => vat_amount,
@@ -49,9 +64,76 @@ module Ksef
           "items" => items,
           "xml" => xml
         }.compact
+        data.merge!(fa_details(doc.root, fa)) if fa
+        data
       end
 
       private
+
+      # Use direct children so repeated groups stay together, including in prefixed FA files.
+      def children(node, name)
+        return [] unless node
+
+        node.elements.select { |element| element.name == name }
+      end
+
+      def child(node, name)
+        node&.elements&.find { |element| element.name == name }
+      end
+
+      def field(node, name)
+        text_for_node(child(node, name))
+      end
+
+      def records(node, name, fields)
+        children(node, name).filter_map do |entry|
+          values = fields.transform_values { |key| field(entry, key) }.compact
+          values unless values.empty?
+        end
+      end
+
+      def fa_details(root, fa)
+        payment = child(fa, "Platnosc")
+        terms = child(fa, "WarunkiTransakcji")
+        period = child(fa, "OkresFa")
+        {
+          "saleDate" => field(fa, "P_6"),
+          "periodFrom" => field(period, "P_6_Od"),
+          "periodTo" => field(period, "P_6_Do"),
+          "issuePlace" => field(fa, "P_1M"),
+          "customerNumber" => field(child(root, "Podmiot2"), "NrKlienta"),
+          "sellerContacts" => records(child(root, "Podmiot1"), "DaneKontaktowe", "email" => "Email", "phone" => "Telefon"),
+          "paid" => field(payment, "Zaplacono"),
+          "partialPayment" => field(payment, "ZnacznikZaplatyCzesciowej"),
+          "paymentDate" => field(payment, "DataZaplaty"),
+          "paymentCode" => field(payment, "FormaPlatnosci"),
+          "deadlines" => children(payment, "TerminPlatnosci").filter_map { |entry| field(entry, "Termin") },
+          "bankAccounts" => records(payment, "RachunekBankowy",
+            "number" => "NrRB", "bank" => "NazwaBanku", "swift" => "SWIFT", "description" => "OpisRachunku"),
+          "correctionReason" => field(fa, "PrzyczynaKorekty"),
+          "originals" => records(fa, "DaneFaKorygowanej",
+            "number" => "NrFaKorygowanej", "date" => "DataWystFaKorygowanej", "ksefNumber" => "NrKSeFFaKorygowanej"),
+          "notes" => records(fa, "DodatkowyOpis", "key" => "Klucz", "value" => "Wartosc", "position" => "NrWiersza"),
+          "orders" => records(terms, "Zamowienia", "number" => "NrZamowienia", "date" => "DataZamowienia"),
+          "contracts" => records(terms, "Umowy", "number" => "NrUmowy", "date" => "DataUmowy"),
+          "dispatchNotes" => children(fa, "WZ").filter_map { |node| text_for_node(node) },
+          "thirdParties" => children(root, "Podmiot3").map { |party| third_party(party) }.reject(&:empty?),
+          "footers" => children(child(root, "Stopka"), "Informacje").flat_map do |info|
+            children(info, "StopkaFaktury").filter_map { |node| text_for_node(node) }
+          end
+        }.reject { |_, value| value.nil? || value == [] }
+      end
+
+      def third_party(party)
+        identity = child(party, "DaneIdentyfikacyjne")
+        {
+          "name" => field(identity, "Nazwa"),
+          "nip" => field(identity, "NIP"),
+          "role" => field(party, "Rola"),
+          "roleDescription" => field(party, "OpisRoli"),
+          "address" => format_address(child(party, "Adres"))
+        }.compact
+      end
 
       def parse_document(xml)
         REXML::Document.new(xml.to_s)
@@ -83,7 +165,16 @@ module Ksef
 
       def address_from_paths(doc, paths)
         address_node = node_from_paths(doc, paths)
+        format_address(address_node)
+      end
+
+      def format_address(address_node)
         return nil unless address_node
+
+        country = text_from_relative_paths(address_node, [ %w[KodKraju], %w[Country IdentificationCode], %w[IdentificationCode], %w[CountryCode] ])
+        first_line = text_from_relative_paths(address_node, [ %w[AdresL1] ])
+        second_line = text_from_relative_paths(address_node, [ %w[AdresL2] ])
+        return [ first_line, second_line, country ].compact.join(", ") if first_line || second_line
 
         street = text_from_relative_paths(address_node, [ %w[Ulica], %w[StreetName] ])
         building_number = text_from_relative_paths(address_node, [ %w[NrDomu], %w[BuildingNumber] ])
@@ -94,7 +185,6 @@ module Ksef
         municipality = text_from_relative_paths(address_node, [ %w[Gmina] ])
         county = text_from_relative_paths(address_node, [ %w[Powiat] ])
         province = text_from_relative_paths(address_node, [ %w[Wojewodztwo], %w[CountrySubentity] ])
-        country = text_from_relative_paths(address_node, [ %w[KodKraju], %w[Country IdentificationCode], %w[IdentificationCode], %w[CountryCode] ])
 
         street_line = [ street, building_number ].compact.join(" ").strip
         unless apartment_number.to_s.strip.empty?
@@ -143,6 +233,10 @@ module Ksef
 
       def map_fa_row_item(row, fallback_position)
         item = {
+          "lineId" => field(row, "UU_ID"),
+          "beforeCorrection" => field(row, "StanPrzed"),
+          "index" => field(row, "Indeks"),
+          "grossUnitPrice" => field(row, "P_9B"),
           "position" => text_from_relative_paths(row, [ %w[NrWierszaFa], %w[LpFa] ]) || fallback_position.to_s,
           "description" => text_from_relative_paths(row, [ %w[P_7], %w[NazwaTowaruUslugi] ]),
           "quantity" => text_from_relative_paths(row, [ %w[P_8B], %w[Ilosc] ]),
@@ -195,7 +289,7 @@ module Ksef
       end
 
       def item_has_content?(item)
-        keys = %w[description quantity unit unitPrice netAmount vatRate vatAmount grossAmount]
+        keys = %w[description quantity unit unitPrice grossUnitPrice netAmount vatRate vatAmount grossAmount]
         keys.any? { |key| !item[key].to_s.strip.empty? }
       end
 
@@ -207,34 +301,28 @@ module Ksef
         matches
       end
 
-      def sum_amount_by_local_name_pattern(root_node, pattern)
-        sum = BigDecimal(0)
-        found = false
+      def sum_fa_fields(fa, fields)
+        return unless fa
 
-        each_node(root_node) do |node|
-          next unless local_name(node.name).match?(pattern)
-
-          amount = decimal_value(node.text.to_s)
-          next unless amount
-
-          sum += amount
-          found = true
+        amounts = fa.elements.filter_map do |node|
+          decimal_value(node.text) if fields.include?(local_name(node.name))
         end
-
-        found ? format_decimal(sum) : nil
+        format_decimal(amounts.sum) if amounts.any?
       end
 
       def decimal_value(text)
         normalized = text.to_s.strip.tr(",", ".")
         return nil if normalized.empty?
 
-        BigDecimal(normalized)
+        amount = BigDecimal(normalized)
+        amount if amount.finite?
       rescue ArgumentError
         nil
       end
 
       def format_decimal(decimal)
-        format("%.2f", decimal)
+        whole, fraction = decimal.round(2).to_s("F").split(".")
+        "#{whole}.#{fraction.ljust(2, '0')}"
       end
 
       def each_node(node, &block)

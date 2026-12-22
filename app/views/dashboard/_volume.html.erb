@@ -1,0 +1,36 @@
+<% peak = [dashboard.volume.values.max, 1].max %>
+<section class="flex flex-col rounded-2xl border border-gray-200 bg-white px-4 py-5 shadow-sm sm:px-6 lg:col-span-3">
+  <div class="flex flex-wrap items-center justify-between gap-2">
+    <h3 class="font-semibold text-slate-900">Invoices received</h3>
+    <% if dashboard.volume.keys.any? { |month| !dashboard.checked?(month) } %>
+      <%= link_to invoices_path(@filter.request_params), class: "flex items-center gap-1.5 text-xs text-slate-600 hover:underline" do %>
+        <span class="size-2 rounded-full bg-amber-400"></span> Some dates unchecked
+      <% end %>
+    <% end %>
+  </div>
+  <div class="relative mt-4 flex flex-1">
+    <div aria-hidden="true" class="absolute inset-x-0 top-6 bottom-7 flex flex-col justify-between">
+      <% 3.times do %><div class="border-t border-dashed border-slate-100"></div><% end %>
+      <div class="border-t border-slate-200"></div>
+    </div>
+    <% dashboard.volume.each do |month, count| %>
+      <% selected = month == @filter.from_date %>
+      <% label = "#{month.strftime('%B %Y')} · #{pluralize(count, 'invoice')}" %>
+      <% label += " · Some dates unchecked" unless dashboard.checked?(month) %>
+      <%= link_to root_path(year: month.year, month: month.month), aria: { label: label, current: selected ? "date" : nil },
+            title: label, class: "group relative flex min-w-0 flex-1 flex-col items-center rounded-lg hover:bg-slate-50/60" do %>
+        <div class="relative mt-6 min-h-24 w-1/2 max-w-12 flex-1">
+          <div class="<%= class_names("absolute inset-x-0 bottom-0 rounded-t-md transition-colors group-hover:bg-indigo-500",
+                selected ? "bg-indigo-600" : "bg-indigo-200", "min-h-0.5": count.positive?) %>"
+               style="height: <%= count * 100.0 / peak %>%">
+            <span class="absolute inset-x-0 -top-6 text-center text-sm font-semibold tabular-nums <%= selected ? "text-indigo-700" : "text-slate-700" %>"><%= count %></span>
+          </div>
+        </div>
+        <span class="flex h-7 items-end gap-1 text-xs <%= selected ? "font-bold text-indigo-700" : "font-medium text-slate-500" %>">
+          <%= month.strftime("%b") %>
+          <% unless dashboard.checked?(month) %><span class="mb-1 size-1.5 rounded-full bg-amber-400"></span><% end %>
+        </span>
+      <% end %>
+    <% end %>
+  </div>
+</section>

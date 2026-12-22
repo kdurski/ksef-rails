@@ -1,11 +1,21 @@
 import { Controller } from "@hotwired/stimulus"
 
 export default class extends Controller {
-  static targets = ["panel", "trigger", "icon"]
+  static targets = ["panel", "trigger", "icon", "year", "month"]
   static values = { open: Boolean }
 
   connect() {
     this.syncState()
+    this.updateMonths()
+  }
+
+  updateMonths() {
+    const { value: year, dataset: { latest, selected } } = this.yearTarget
+    for (const button of this.monthTargets) {
+      const month = `${year}-${button.value.padStart(2, "0")}`
+      button.disabled = month > latest
+      button.setAttribute("aria-pressed", String(month === selected))
+    }
   }
 
   toggle(event) {

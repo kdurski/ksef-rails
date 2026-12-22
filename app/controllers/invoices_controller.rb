@@ -1,38 +1,42 @@
 require "csv"
-require "digest"
 
 class InvoicesController < ApplicationController
-  INVOICE_LIST_CACHE_TTL = 30.minutes
+  before_action :authenticate_session!
+  before_action :load_invoice_profile
+  before_action :build_filter, only: [ :index, :show, :download_csv, :sync ]
+  before_action :load_invoice, only: [ :show, :xml, :download ]
+  before_action :require_xml, only: [ :xml, :download ]
 
-  class InvoiceDownloadError < StandardError
-    attr_reader :status
-
-    def initialize(message, status: :bad_gateway)
-      @status = status
-      super(message)
+  def index
+    @progress = Invoices::SyncProgress.new(@profile)
+    @invoices = @filter.valid? ? filtered_invoices.to_a : []
+    @last_metadata_at = @invoices.filter_map(&:metadata_fetched_at).max
+    pending = @invoices.reject(&:xml_fetched_at)
+    @xml_ready = @invoices.size - pending.size
+    if pending.any? && pending.all? { |invoice| invoice.next_xml_fetch_at&.future? }
+      @next_xml_at = pending.map(&:next_xml_fetch_at).min
     end
   end
 
-  before_action :authenticate_session!
-  before_action :build_filter, only: [ :index, :download_csv ]
+  def sync_progress
+    render partial: "sync_progress", locals: { progress: Invoices::SyncProgress.new(@profile) }
+  end
 
-  def index
-    @invoices = []
-    return unless @filter.valid?
+  def sync
+    location = invoices_path(@filter.request_params)
+    unless @filter.valid?
+      redirect_to location, alert: @filter.error, status: :see_other
+      return
+    end
 
-    cached_result = cached_invoice_list_result
-
-    @invoice_cache_fetched_at = local_cache_time(cached_result[:fetched_at])
-    @invoice_cache_expires_at = @invoice_cache_fetched_at + INVOICE_LIST_CACHE_TTL if @invoice_cache_fetched_at
-    @invoice_cache_error = cached_result[:error]
-    @invoices = cached_result.fetch(:invoices, []).map { |invoice_data| Ksef::Models::Invoice.new(invoice_data) }
-    flash.now[:alert] = "Failed to fetch invoices: #{@invoice_cache_error}" if @invoice_cache_error.present?
-  rescue Ksef::AuthError
-    handle_session_expired_error
-  rescue Ksef::InvoiceError => e
-    return handle_session_expired_error if session_expired_error?(e)
-
-    handle_invoice_fetch_error(e, redirect_on_error: false)
+    job = enqueue_job(
+      KsefFetchInvoiceListJob, @profile.id, from_date: @filter.from_date.iso8601, to_date: @filter.to_date.iso8601
+    )
+    if job
+      redirect_to location, notice: "Sync queued. Reload the list in a moment to see new invoices.", status: :see_other
+    else
+      redirect_to location, alert: "Could not queue the sync. Please try again.", status: :see_other
+    end
   end
 
   def download_csv
@@ -41,38 +45,25 @@ class InvoicesController < ApplicationController
       return
     end
 
-    invoices = load_invoices(query_params: @filter.query_params, redirect_on_error: true)
-    return if performed?
-
-    send_data invoices_to_csv(invoices),
+    send_data invoices_to_csv(filtered_invoices),
       filename: "invoices-#{Date.current.iso8601}.csv",
       type: "text/csv; charset=utf-8",
       disposition: "attachment"
   end
 
   def show
-    begin
-      @invoice = Ksef::Models::Invoice.find(ksef_number: params[:id], client: current_client)
-    rescue => e
-      redirect_to invoices_path, alert: "Invoice not found or error loading: #{e.message}"
-    end
+    @details = @invoice.details
+    @preview = Invoices::Preview.new(@invoice)
+    ids = Array(@details["originals"]).filter_map { |original| original["ksefNumber"] }
+    @local_originals = KsefInvoice.for_profile(@profile).where(ksef_number: ids).pluck(:ksef_number).to_set
   end
 
   def xml
-    xml_content = fetch_invoice_xml!(params[:id])
-    render plain: xml_content, content_type: "application/xml"
-  rescue InvoiceDownloadError => e
-    render plain: e.message, status: e.status
+    render plain: @invoice.xml, content_type: "application/xml"
   end
 
   def download
-    ksef_number = params[:id]
-    begin
-      xml_content = fetch_invoice_xml!(ksef_number)
-      send_data xml_content, filename: "#{ksef_number}.xml", type: "application/xml", disposition: "attachment"
-    rescue InvoiceDownloadError => e
-      redirect_to invoice_path(ksef_number), alert: "Failed to download XML: #{e.message}"
-    end
+    send_data @invoice.xml, filename: "#{@invoice.ksef_number}.xml", type: "application/xml", disposition: "attachment"
   end
 
   private
@@ -81,65 +72,18 @@ class InvoicesController < ApplicationController
     @filter = Invoices::DateFilter.new(params)
   end
 
-  def load_invoices(query_params:, redirect_on_error: false)
-    Ksef::Models::Invoice.find_all(query_body: query_params, client: current_client)
-  rescue Ksef::AuthError
-    handle_session_expired_error
-  rescue Ksef::InvoiceError => e
-    return handle_session_expired_error if session_expired_error?(e)
-
-    handle_invoice_fetch_error(e, redirect_on_error: redirect_on_error)
-  rescue => e
-    handle_invoice_fetch_error(e, redirect_on_error: redirect_on_error)
+  def filtered_invoices
+    KsefInvoice.for_profile(@profile).in_date_range(@filter.from_date, @filter.to_date).summaries
   end
 
-  def cached_invoice_list_result
-    Rails.cache.delete(invoice_list_cache_key) if refresh_invoice_cache?
-
-    Rails.cache.fetch(invoice_list_cache_key, expires_in: INVOICE_LIST_CACHE_TTL) do
-      invoices = Ksef::Models::Invoice.find_all(query_body: @filter.query_params, client: current_client)
-
-      {
-        fetched_at: Time.current,
-        invoices: invoices.map(&:raw_data),
-        error: nil
-      }
-    rescue Ksef::AuthError
-      raise
-    rescue Ksef::InvoiceError => e
-      raise if session_expired_error?(e)
-
-      cached_invoice_error_result(e)
-    rescue => e
-      cached_invoice_error_result(e)
-    end
+  def load_invoice
+    @invoice = KsefInvoice.for_profile(@profile).find_by!(ksef_number: params[:id])
   end
 
-  def cached_invoice_error_result(error)
-    {
-      fetched_at: Time.current,
-      invoices: [],
-      error: error.message
-    }
-  end
+  def require_xml
+    return if @invoice.xml.present?
 
-  def refresh_invoice_cache?
-    params[:refresh].present?
-  end
-
-  def local_cache_time(time)
-    time&.in_time_zone
-  end
-
-  def invoice_list_cache_key
-    key_parts = {
-      host: session[:ksef_host],
-      nip: session[:ksef_nip],
-      profile_id: session[:ksef_profile_id],
-      query_params: @filter.query_params
-    }
-
-    "ksef/invoices/index/#{Digest::SHA256.hexdigest(key_parts.to_json)}"
+    render plain: "Invoice XML has not been synced yet.", status: :conflict
   end
 
   def invoices_to_csv(invoices)
@@ -169,42 +113,5 @@ class InvoicesController < ApplicationController
     return value unless value.match?(/\A[[:space:]]*[=+\-@]/)
 
     "'#{value}"
-  end
-
-  def fetch_invoice_xml!(ksef_number)
-    response = current_client.get_xml("/invoices/ksef/#{CGI.escape(ksef_number)}")
-    return response if response.is_a?(String)
-
-    if response.is_a?(Hash)
-      status = Integer(response["http_status"], exception: false)
-      status = :bad_gateway if status.nil? || status < 400
-      raise InvoiceDownloadError.new(response["error"] || "Failed to fetch invoice XML", status: status)
-    end
-
-    raise InvoiceDownloadError.new("Invalid XML invoice response")
-  end
-
-  def session_expired_error?(error)
-    return true if [ 401, 403 ].include?(Integer(error.http_status, exception: false))
-
-    error.message.to_s.match?(/\AHTTP (401|403)\z/)
-  end
-
-  def handle_session_expired_error
-    reset_session
-    redirect_to new_session_path, alert: "Session expired. Please log in again."
-    []
-  end
-
-  def handle_invoice_fetch_error(error, redirect_on_error:)
-    message = "Failed to fetch invoices: #{error.message}"
-
-    if redirect_on_error
-      redirect_to invoices_path(@filter.request_params), alert: message
-    else
-      flash.now[:alert] = message
-    end
-
-    []
   end
 end

@@ -1,0 +1,30 @@
+<section class="min-w-0 rounded-2xl border border-gray-200 bg-white px-4 py-5 shadow-sm sm:px-6 lg:col-span-2">
+  <h3 class="font-semibold text-slate-900">Top suppliers</h3>
+  <% dashboard.totals.each do |total| %>
+    <h4 class="mt-1 text-xs text-slate-500">By gross amount in <%= total.currency %></h4>
+    <% peak = total.suppliers.map { |supplier| supplier.gross.abs }.max %>
+    <ol class="my-6 space-y-6 last:mb-0">
+      <% total.suppliers.each do |supplier| %>
+        <li>
+          <div class="flex items-center justify-between gap-3 text-sm">
+            <span class="truncate font-medium text-slate-700" title="<%= supplier.name %>"><%= supplier.name %></span>
+            <span class="max-w-1/2 text-right font-semibold wrap-anywhere text-slate-900 tabular-nums"><%= invoice_amount(supplier.gross) %></span>
+          </div>
+          <div class="mt-2 flex items-center gap-3">
+            <div class="h-1.5 flex-1 rounded-full bg-slate-100">
+              <div class="h-full rounded-full <%= supplier.gross.negative? ? 'bg-amber-400' : 'bg-indigo-500' %>"
+                   style="width: <%= peak.zero? ? 0 : (100 * supplier.gross.abs / peak).round(2) %>%"></div>
+            </div>
+            <span class="text-xs text-slate-500"><%= pluralize(supplier.count, "invoice") %></span>
+          </div>
+        </li>
+      <% end %>
+    </ol>
+    <% if total.suppliers.empty? %>
+      <p class="text-sm text-slate-500">No supplier totals available.</p>
+    <% end %>
+  <% end %>
+  <% if dashboard.totals.empty? %>
+    <p class="mt-3 text-sm text-slate-500">No supplier totals available.</p>
+  <% end %>
+</section>

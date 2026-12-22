@@ -1,0 +1,33 @@
+<section class="min-w-0 rounded-2xl border border-gray-200 bg-white shadow-sm lg:col-span-3">
+  <div class="flex flex-wrap items-center justify-between gap-2 border-b border-gray-100 px-4 py-5 sm:px-6">
+    <h3 class="font-semibold text-slate-900">Latest invoices</h3>
+    <span class="inline-flex items-center gap-1.5 text-xs text-slate-500">
+      <span class="size-2 rounded-full <%= dashboard.xml_ready == dashboard.count ? "bg-emerald-500" : "bg-amber-400" %>"></span>
+      XML ready · <%= dashboard.xml_ready %> of <%= dashboard.count %>
+    </span>
+  </div>
+  <ul class="divide-y divide-gray-100">
+    <% dashboard.recent.each do |invoice| %>
+      <li>
+        <%= link_to invoice_path(invoice.ksef_number, @filter.request_params),
+              class: "group flex items-center gap-3 px-4 py-4 text-sm hover:bg-indigo-50/50 sm:px-6" do %>
+          <span class="hidden size-10 shrink-0 items-center justify-center rounded-xl bg-indigo-50 font-semibold text-indigo-700 sm:flex" aria-hidden="true">
+            <%= invoice.seller_name.to_s.first(2).upcase %>
+          </span>
+          <div class="min-w-0 flex-1">
+            <div class="truncate font-semibold text-slate-900 group-hover:text-indigo-700"><%= invoice.seller_name.presence || invoice.seller_nip.presence || "Unknown supplier" %></div>
+            <div class="mt-1 flex items-center gap-2 text-xs text-slate-500">
+              <span class="truncate"><%= invoice.invoice_number.presence || invoice.ksef_number %></span>
+              <%= correction_badge(invoice) %>
+            </div>
+          </div>
+          <div class="max-w-1/2 text-right tabular-nums">
+            <div class="font-semibold wrap-anywhere text-slate-900"><%= invoice_amount(invoice.gross_amount) %> <span class="text-xs font-medium text-slate-500"><%= invoice.currency %></span></div>
+            <div class="mt-1 text-xs text-slate-500"><%= (invoice.permanent_storage_at || invoice.issue_date).strftime("%-d %b") %></div>
+          </div>
+          <svg class="hidden size-4 shrink-0 text-slate-400 group-hover:text-indigo-600 sm:block" aria-hidden="true" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="m9 6 6 6-6 6"/></svg>
+        <% end %>
+      </li>
+    <% end %>
+  </ul>
+</section>

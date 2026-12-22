@@ -1,5 +1,5 @@
 namespace :TUI do
-  desc "Run the KSeF TUI (usage: rake tui[profile_id])"
+  desc "Run the KSeF TUI with an optional profile ID or name"
   task :run, [ :profile ] => :environment do |task, args|
     # Ensure standard output is not buffered
     $stdout.sync = true
@@ -24,5 +24,5 @@ namespace :TUI do
   end
 end
 
-desc "Alias for TUI:run"
-task tui: "TUI:run"
+desc "Alias for TUI:run[profile]"
+task :tui, [ :profile ] => "TUI:run"

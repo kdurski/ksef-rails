@@ -1,29 +1,60 @@
 <% content_for :header_title, "Dashboard" %>
+<% content_for :header_actions do %>
+  <div class="hidden items-center gap-4 text-xs text-slate-500 sm:flex">
+    <span>NIP <%= current_user_nip %></span>
+    <span class="flex items-center gap-2 border-l border-slate-200 pl-4">
+      <span class="size-2 rounded-full bg-emerald-500"></span>
+      Session until <%= @valid_until.strftime("%H:%M") %>
+    </span>
+  </div>
+<% end %>
 
-<div class="grid grid-cols-1 lg:grid-cols-3 gap-6 mb-8">
-  <div class="bg-white p-6 rounded-xl shadow-sm border border-gray-200 min-w-0">
-    <div class="text-sm font-medium text-gray-500 mb-1">Session Expires</div>
-    <div class="text-2xl font-bold text-gray-900">
-      <% if @valid_until %>
-        <%= Time.parse(@valid_until).strftime("%H:%M") %>
+<div class="mx-auto max-w-[1440px] space-y-5" data-turbo-prefetch="false">
+  <div class="flex flex-wrap items-center justify-between gap-4">
+    <div class="flex flex-wrap items-center gap-3">
+      <div class="flex rounded-xl border border-gray-200 bg-white shadow-sm">
+        <%= render "invoices/month_arrow", direction: :previous, month: @filter.adjacent_month(-1), dashboard: true %>
+        <h2 class="min-w-36 px-2 py-2 text-center text-sm font-semibold text-slate-900 sm:min-w-44 sm:px-4 sm:text-base">
+          <%= @filter.from_date.strftime("%B %Y") %>
+        </h2>
+        <%= render "invoices/month_arrow", direction: :next, month: @filter.adjacent_month(1), dashboard: true %>
+      </div>
+      <% if @filter.from_date == @filter.today.beginning_of_month %>
+        <span class="text-xs text-slate-500 sm:text-sm">Through <%= @filter.today.strftime("%-d %b") %></span>
       <% else %>
-        Unknown
+        <%= link_to "This month", root_path, class: "text-sm font-medium text-indigo-600 hover:underline" %>
       <% end %>
     </div>
-    <div class="text-xs text-green-600 mt-2 flex items-center">
-      <span class="w-2 h-2 bg-green-500 rounded-full mr-1"></span> Active
+
+    <div class="flex w-full items-center gap-3 text-sm font-medium sm:w-auto">
+      <% if @dashboard.count.positive? %>
+        <%= link_to download_csv_invoices_path(@filter.request_params.merge(format: :csv)), class: "inline-flex grow items-center justify-center gap-2 rounded-lg border border-gray-200 bg-white px-3 py-2.5 sm:px-4 text-slate-700 shadow-sm hover:border-indigo-300 hover:text-indigo-700" do %>
+          <svg class="size-4" aria-hidden="true" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 3v12m-5-5 5 5 5-5M4 16v3a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-3"/></svg>
+          Export CSV
+        <% end %>
+      <% end %>
+      <%= link_to invoices_path(@filter.request_params), class: "inline-flex grow items-center justify-center gap-2 rounded-lg bg-indigo-600 px-3 py-2.5 sm:px-4 text-white shadow-sm hover:bg-indigo-700" do %>
+        View invoices
+        <svg class="size-4" aria-hidden="true" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 12h16m-6-6 6 6-6 6"/></svg>
+      <% end %>
     </div>
   </div>
 
-  <div class="bg-white p-6 rounded-xl shadow-sm border border-gray-200 min-w-0">
-    <div class="text-sm font-medium text-gray-500 mb-1">Current NIP</div>
-    <div class="text-2xl font-bold text-gray-900 break-all"><%= @nip %></div>
-    <div class="text-xs text-gray-500 mt-2">Environment: <%= current_environment %></div>
+  <div class="grid gap-5 lg:grid-cols-5">
+    <%= render "totals", dashboard: @dashboard %>
+    <%= render "volume", dashboard: @dashboard %>
   </div>
 
-  <div class="bg-white p-6 rounded-xl shadow-sm border border-gray-200 min-w-0">
-    <div class="text-sm font-medium text-gray-500 mb-1">Invoices</div>
-    <%= link_to "Open invoice list", invoices_path, class: "text-base font-semibold text-indigo-600 hover:text-indigo-800" %>
-    <div class="text-xs text-gray-500 mt-2">Fetches the latest available invoices from KSeF.</div>
-  </div>
+  <% if @dashboard.recent.any? %>
+    <div class="grid gap-5 lg:grid-cols-5">
+      <%= render "recent", dashboard: @dashboard %>
+      <%= render "suppliers", dashboard: @dashboard %>
+    </div>
+  <% end %>
+
+  <footer class="flex flex-wrap items-center justify-between gap-2 text-xs text-slate-500">
+    <span>Local invoices by KSeF storage date · Warsaw time</span>
+    <span class="sm:hidden">NIP <%= current_user_nip %> · Session until <%= @valid_until.strftime("%H:%M") %></span>
+    <%= link_to "Sync details →", invoices_path(@filter.request_params), class: "font-medium text-indigo-600 hover:underline" %>
+  </footer>
 </div>

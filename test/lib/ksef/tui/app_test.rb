@@ -212,6 +212,21 @@ class AppTest < ActiveSupport::TestCase
     end
   end
 
+  def test_fetch_invoices_includes_the_101st_invoice
+    with_test_terminal do
+      first_hundred = (1..100).map { |id| { "ksefNumber" => "INV-#{id}" } }
+      first = stub_invoices_response(first_hundred, has_more: true)
+      second = stub_invoices_response([ { "ksefNumber" => "INV-101" } ], offset: 1)
+
+      app = create_app
+      app.send(:fetch_invoices)
+
+      assert_equal (1..101).map { |id| "INV-#{id}" }, app.invoices.map(&:ksef_number)
+      assert_requested first, times: 1
+      assert_requested second, times: 1
+    end
+  end
+
   def test_fetch_invoices_handles_error
     stub_full_auth_success
 
@@ -225,7 +240,7 @@ class AppTest < ActiveSupport::TestCase
 
       # Now refresh fails
       base_url = "https://#{@client.host}/v2"
-      stub_request(:post, "#{base_url}/invoices/query/metadata?pageSize=100")
+      stub_request(:post, "#{base_url}/invoices/query/metadata?pageSize=100&sortOrder=Asc&pageOffset=0")
         .to_return(status: 500, body: '{"error":"server error"}')
 
       app.send(:fetch_invoices)
@@ -245,7 +260,7 @@ class AppTest < ActiveSupport::TestCase
       app.send(:connect)
 
       base_url = "https://#{@client.host}/v2"
-      stub_request(:post, "#{base_url}/invoices/query/metadata?pageSize=100")
+      stub_request(:post, "#{base_url}/invoices/query/metadata?pageSize=100&sortOrder=Asc&pageOffset=0")
         .to_raise(SocketError.new("Net error"))
 
       app.send(:fetch_invoices)
@@ -743,12 +758,13 @@ class AppTest < ActiveSupport::TestCase
       )
   end
 
-  def stub_invoices_response(invoices)
+  def stub_invoices_response(invoices, offset: 0, has_more: false)
     base_url = "https://#{@client.host}/v2"
-    stub_request(:post, "#{base_url}/invoices/query/metadata?pageSize=100")
+    path = "#{base_url}/invoices/query/metadata?pageSize=100&sortOrder=Asc&pageOffset=#{offset}"
+    stub_request(:post, path)
       .to_return(
         status: 200,
-        body: { "invoices" => invoices }.to_json,
+        body: { "invoices" => invoices, "hasMore" => has_more }.to_json,
         headers: { "Content-Type" => "application/json" }
       )
   end

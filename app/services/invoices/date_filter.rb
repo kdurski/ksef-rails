@@ -1,10 +1,15 @@
 module Invoices
   class DateFilter
     CUSTOM_RANGE = "custom"
+    MONTH_RANGE = "month"
     DEFAULT_RANGE = "this_month"
     PRESET_RANGES = %w[last_30_days this_month last_month].freeze
 
-    attr_reader :error, :from_date, :to_date, :active_range_key, :from_value, :to_value, :summary
+    attr_reader :error, :from_date, :to_date, :active_range_key, :from_value, :to_value, :summary, :today
+
+    def self.recent_start(today = Date.current)
+      today - 30.days
+    end
 
     def initialize(params, today: Date.current)
       @params = normalize_params(params)
@@ -20,6 +25,17 @@ module Invoices
       @request_params.dup
     end
 
+    def selected_month
+      from_date if [ MONTH_RANGE, "last_month", "this_month" ].include?(active_range_key)
+    end
+
+    def adjacent_month(offset)
+      return unless valid?
+
+      month = to_date.beginning_of_month >> offset
+      month if month.between?(KsefInvoiceSyncRange::HISTORY_START, today)
+    end
+
     def range_options
       [
         { key: "last_month", label: "Last month (#{month_label_for(today.last_month)})" },
@@ -29,15 +45,14 @@ module Invoices
     end
 
     def trigger_label
+      return "Select month" if error.present? && active_range_key == MONTH_RANGE
       return "Custom range" if error.present?
 
       case active_range_key
       when "last_30_days"
         "Last 30 days"
-      when "this_month"
-        "#{month_label_for(from_date)} to date"
-      when "last_month"
-        month_label_for(from_date)
+      when "this_month", "last_month", MONTH_RANGE
+        month_range_label(from_date)
       when CUSTOM_RANGE
         compact_custom_range_label
       else
@@ -45,22 +60,22 @@ module Invoices
       end
     end
 
-    def query_params
+    def query_params(from: from_date, to: to_date)
       return nil unless valid?
 
       {
         subjectType: Ksef::Client::SUBJECT_TYPES[:buyer],
         dateRange: {
           dateType: "PermanentStorage",
-          from: from_date.beginning_of_day.iso8601,
-          to: to_date.end_of_day.iso8601
+          from: from.beginning_of_day.iso8601,
+          to: to.end_of_day.iso8601(6)
         }
       }
     end
 
     private
 
-    attr_reader :params, :today
+    attr_reader :params
 
     def normalize_params(raw_params)
       params_hash =
@@ -82,11 +97,37 @@ module Invoices
 
       if PRESET_RANGES.include?(selected_range)
         resolve_preset_state(selected_range)
+      elsif selected_range == MONTH_RANGE
+        resolve_month_state
       elsif selected_range == CUSTOM_RANGE || from_input.present? || to_input.present?
         resolve_custom_state(from_input, to_input)
       else
         resolve_default_state
       end
+    end
+
+    def resolve_month_state
+      year = params["year"].to_s
+      month = params["month"].to_s
+      if year.match?(/\A\d{4}\z/) && month.match?(/\A\d{1,2}\z/) && month.to_i.between?(1, 12)
+        first = Date.new(year.to_i, month.to_i, 1)
+      end
+
+      unless first&.between?(KsefInvoiceSyncRange::HISTORY_START, today)
+        set_invalid_state(
+          "Choose a month between #{month_label_for(KsefInvoiceSyncRange::HISTORY_START)} and #{month_label_for(today)}.",
+          range: MONTH_RANGE, year: year.presence, month: month.presence
+        )
+        return
+      end
+
+      set_valid_state(
+        from_date: first,
+        to_date: [ first.end_of_month, today ].min,
+        active_range_key: MONTH_RANGE,
+        summary: filter_summary_for(MONTH_RANGE, first),
+        request_params: { range: MONTH_RANGE, year: first.year, month: first.month }
+      )
     end
 
     def resolve_preset_state(range_key)
@@ -112,7 +153,7 @@ module Invoices
       )
 
       if validation_error
-        set_invalid_state(validation_error, from_input, to_input)
+        set_invalid_state(validation_error, range: CUSTOM_RANGE, from_date: from_input.presence, to_date: to_input.presence)
         return
       end
 
@@ -152,25 +193,19 @@ module Invoices
       @request_params = request_params
     end
 
-    def set_invalid_state(validation_error, from_input, to_input)
+    def set_invalid_state(validation_error, **request_params)
       @error = validation_error
-      @from_date = nil
-      @to_date = nil
-      @from_value = from_input
-      @to_value = to_input
-      @active_range_key = CUSTOM_RANGE
+      @from_value = request_params[:from_date].to_s
+      @to_value = request_params[:to_date].to_s
+      @active_range_key = request_params.fetch(:range)
       @summary = "Choose a valid date range to load invoices."
-      @request_params = {
-        range: CUSTOM_RANGE,
-        from_date: from_input.presence,
-        to_date: to_input.presence
-      }.compact
+      @request_params = request_params.compact
     end
 
     def preset_dates_for(range_key)
       case range_key
       when "last_30_days"
-        [ today - 30.days, today ]
+        [ self.class.recent_start(today), today ]
       when "this_month"
         [ today.beginning_of_month, today ]
       when "last_month"
@@ -185,6 +220,10 @@ module Invoices
       date.strftime("%B %Y")
     end
 
+    def month_range_label(first)
+      first == today.beginning_of_month ? "#{month_label_for(first)} to date" : month_label_for(first)
+    end
+
     def compact_custom_range_label
       if from_date.year == to_date.year
         "#{from_date.strftime('%b %-d')} - #{to_date.strftime('%b %-d, %Y')}"
@@ -197,10 +236,8 @@ module Invoices
       case range_key
       when "last_30_days"
         "Showing invoices from the last 30 days"
-      when "this_month"
-        "Showing invoices from #{month_label_for(from_date)} to date"
-      when "last_month"
-        "Showing invoices from #{month_label_for(from_date)}"
+      when "this_month", "last_month", MONTH_RANGE
+        "Showing invoices from #{month_range_label(from_date)}"
       else
         "Showing invoices from #{from_date.iso8601}"
       end

@@ -2,98 +2,97 @@
 
 <% content_for :header_title, "Invoice Details" %>
 
-<div class="mb-6 flex items-center justify-between">
-  <div>
-    <h2 class="text-2xl font-bold text-gray-900"><%= @invoice.invoice_number || "No Number" %></h2>
-    <p class="text-sm text-gray-500">KSeF ID: <%= @invoice.ksef_number %></p>
+<div class="mb-6 flex flex-wrap items-center justify-between gap-3">
+  <div class="min-w-0">
+    <div class="flex flex-wrap items-center gap-2">
+      <h2 class="text-2xl font-bold text-gray-900 wrap-anywhere"><%= @invoice.invoice_number || "No Number" %></h2>
+      <% if @invoice.invoice_type.present? %>
+        <span class="rounded-full bg-indigo-50 px-3 py-1 text-xs font-medium text-indigo-800"><%= @invoice.invoice_type.upcase %></span>
+      <% end %>
+      <% if @invoice.xml.present? && @preview.payment_status != "Unknown" %>
+        <span class="rounded-full bg-emerald-50 px-3 py-1 text-xs font-medium text-emerald-800" title="Payment status at issue"><%= @preview.payment_status %></span>
+      <% end %>
+    </div>
+    <div class="mt-1 flex flex-wrap items-center gap-2 text-sm text-gray-500">
+      <span class="wrap-anywhere">KSeF ID: <span class="select-all"><%= @invoice.ksef_number %></span></span>
+      <%= invoice_copy_button(@invoice.ksef_number, "KSeF ID") %>
+    </div>
   </div>
-  <div class="flex gap-3">
-    <%= link_to "Download XML", download_invoice_path(@invoice.ksef_number), class: "bg-white border border-gray-300 text-gray-700 hover:bg-gray-50 px-4 py-2 rounded-lg text-sm font-medium transition-colors" %>
-    <%= button_tag "Download PDF",
-        type: "button",
-        class: "bg-white border border-gray-300 text-gray-700 hover:bg-gray-50 px-4 py-2 rounded-lg text-sm font-medium transition-colors cursor-pointer disabled:opacity-60 disabled:cursor-not-allowed",
-        data: {
-          controller: "invoice-pdf-download",
-          action: "click->invoice-pdf-download#download",
-          invoice_pdf_download_xml_url_value: xml_invoice_path(@invoice.ksef_number),
-          invoice_pdf_download_nr_ksef_value: @invoice.ksef_number,
-          invoice_pdf_download_download_name_value: pdf_download_name
-        } %>
-    <%= link_to "Back to List", invoices_path, class: "bg-indigo-600 hover:bg-indigo-700 text-white px-4 py-2 rounded-lg text-sm font-medium transition-colors" %>
-  </div>
-</div>
-
-<div class="grid grid-cols-1 md:grid-cols-2 gap-6 mb-8">
-  <!-- Seller -->
-  <div class="bg-white p-6 rounded-xl shadow-sm border border-gray-200">
-    <h3 class="text-sm font-medium text-gray-500 uppercase tracking-wider mb-4">Seller</h3>
-    <div class="font-medium text-gray-900 text-lg"><%= @invoice.seller_name %></div>
-    <div class="text-gray-600 mt-1">NIP: <%= @invoice.seller_nip %></div>
-    <div class="text-gray-500 text-sm mt-2"><%= @invoice.seller_address %></div>
-  </div>
-
-  <!-- Buyer -->
-  <div class="bg-white p-6 rounded-xl shadow-sm border border-gray-200">
-    <h3 class="text-sm font-medium text-gray-500 uppercase tracking-wider mb-4">Buyer</h3>
-    <div class="font-medium text-gray-900 text-lg"><%= @invoice.buyer_name %></div>
-    <div class="text-gray-600 mt-1">NIP: <%= @invoice.buyer_nip %></div>
-    <div class="text-gray-500 text-sm mt-2"><%= @invoice.buyer_address %></div>
+  <div class="flex flex-wrap gap-3">
+    <% if @invoice.xml.present? %>
+      <%= link_to "Download XML", download_invoice_path(@invoice.ksef_number), data: { turbo: false }, class: "bg-white border border-gray-300 text-gray-700 hover:bg-gray-50 px-4 py-2 rounded-lg text-sm font-medium transition-colors" %>
+      <%= button_tag "Download PDF",
+          type: "button",
+          class: "bg-white border border-gray-300 text-gray-700 hover:bg-gray-50 px-4 py-2 rounded-lg text-sm font-medium transition-colors cursor-pointer disabled:opacity-60 disabled:cursor-not-allowed",
+          data: {
+            controller: "invoice-pdf-download",
+            action: "click->invoice-pdf-download#download",
+            invoice_pdf_download_xml_url_value: xml_invoice_path(@invoice.ksef_number),
+            invoice_pdf_download_nr_ksef_value: @invoice.ksef_number,
+            invoice_pdf_download_download_name_value: pdf_download_name
+          } %>
+    <% end %>
+    <%= link_to "Back to List", invoices_path(@filter.request_params), class: "bg-indigo-600 hover:bg-indigo-700 text-white px-4 py-2 rounded-lg text-sm font-medium transition-colors" %>
   </div>
 </div>
 
-<div class="bg-white rounded-xl shadow-sm border border-gray-200 overflow-hidden mb-8">
-  <div class="px-6 py-4 border-b border-gray-200 bg-gray-50">
-    <h3 class="text-base font-semibold text-gray-900">Line Items</h3>
+<% if @invoice.xml.blank? %>
+  <div role="status" class="mb-6 rounded-lg border border-amber-200 bg-amber-50 px-4 py-3 text-sm text-amber-900">
+    <strong>XML pending.</strong> The summary is available now. Line items and downloads will appear after the background job saves the XML.
+    <% if @invoice.next_xml_fetch_at %>
+      Next retry after <%= @invoice.next_xml_fetch_at.in_time_zone.strftime("%d.%m.%Y %H:%M") %>.
+    <% end %>
   </div>
-  <div class="overflow-x-auto">
-    <table class="w-full text-sm text-left">
-      <thead class="bg-gray-50 text-gray-500 font-medium border-b border-gray-200">
-        <tr>
-          <th class="px-6 py-3 w-12">#</th>
-          <th class="px-6 py-3">Description</th>
-          <th class="px-6 py-3 text-right">Qty</th>
-          <th class="px-6 py-3 text-right">Unit Price</th>
-          <th class="px-6 py-3 text-right">Net</th>
-          <th class="px-6 py-3 text-right">VAT</th>
-          <th class="px-6 py-3 text-right">Gross</th>
-        </tr>
-      </thead>
-      <tbody class="divide-y divide-gray-200">
-        <% @invoice.items.each do |item| %>
-          <tr>
-            <td class="px-6 py-4 text-gray-500"><%= item["position"] %></td>
-            <td class="px-6 py-4 font-medium text-gray-900"><%= item["description"] %></td>
-            <td class="px-6 py-4 text-right text-gray-600"><%= item["quantity"] %> <%= item["unit"] %></td>
-            <td class="px-6 py-4 text-right text-gray-600"><%= item["unitPrice"] %></td>
-            <td class="px-6 py-4 text-right text-gray-900"><%= item["netAmount"] %></td>
-            <td class="px-6 py-4 text-right text-gray-600"><%= item["vatAmount"] %> (<%= item["vatRate"] %>%)</td>
-            <td class="px-6 py-4 text-right font-medium text-gray-900"><%= item["grossAmount"] %></td>
-          </tr>
+<% end %>
+
+<div class="space-y-5">
+  <% if @preview.correction? %>
+    <%= render "correction" %>
+  <% end %>
+
+  <dl class="flex flex-wrap items-center gap-x-8 gap-y-3 rounded-xl border border-gray-200 bg-white px-5 py-4 shadow-sm">
+    <% @preview.dates.each do |label, value| %>
+      <div>
+        <dt class="text-xs text-gray-500"><%= label %></dt>
+        <dd class="mt-1 text-sm font-medium wrap-anywhere"><%= value %></dd>
+      </div>
+    <% end %>
+    <div class="ml-auto text-right">
+      <dt class="text-xs text-gray-500"><%= @preview.correction? ? "Gross change" : "Gross amount" %></dt>
+      <dd class="text-xl font-bold text-gray-900 tabular-nums"><%= invoice_amount(@invoice.gross_amount) %> <%= @invoice.currency %></dd>
+    </div>
+  </dl>
+
+  <div class="grid grid-cols-1 gap-5 lg:grid-cols-2">
+    <% @preview.parties.each do |role, (name, nip, address, notes)| %>
+      <section class="rounded-xl border border-gray-200 bg-white p-5 text-sm wrap-anywhere shadow-sm">
+        <h3 class="mb-2 text-xs font-medium tracking-wider text-gray-500 uppercase"><%= role %></h3>
+        <% if name %><p class="text-base font-semibold text-gray-900"><%= name %></p><% end %>
+        <% if nip %><p class="mt-1">NIP: <%= nip %></p><% end %>
+        <% if address %><p class="mt-1 text-gray-600"><%= address %></p><% end %>
+        <% notes.each do |note| %>
+          <p class="mt-2 text-gray-600"><%= note %></p>
         <% end %>
-      </tbody>
-      <tfoot class="bg-gray-50 border-t border-gray-200">
-        <tr>
-          <td colspan="4" class="px-6 py-4 text-right font-medium text-gray-500">Totals</td>
-          <td class="px-6 py-4 text-right font-bold text-gray-900"><%= @invoice.net_amount %></td>
-          <td class="px-6 py-4 text-right font-bold text-gray-900"><%= @invoice.vat_amount %></td>
-          <td class="px-6 py-4 text-right font-bold text-gray-900"><%= @invoice.gross_amount %> <%= @invoice.currency %></td>
-        </tr>
-      </tfoot>
-    </table>
+      </section>
+    <% end %>
   </div>
-</div>
 
-<div class="grid grid-cols-1 md:grid-cols-3 gap-6">
-  <div class="bg-white p-6 rounded-xl shadow-sm border border-gray-200">
-    <div class="text-sm font-medium text-gray-500 mb-1">Issue Date</div>
-    <div class="font-medium text-gray-900"><%= @invoice.issue_date %></div>
-  </div>
-  <div class="bg-white p-6 rounded-xl shadow-sm border border-gray-200">
-    <div class="text-sm font-medium text-gray-500 mb-1">Payment Deadline</div>
-    <div class="font-medium text-gray-900"><%= @invoice.payment_due_date || "N/A" %></div>
-  </div>
-  <div class="bg-white p-6 rounded-xl shadow-sm border border-gray-200">
-    <div class="text-sm font-medium text-gray-500 mb-1">Payment Method</div>
-    <div class="font-medium text-gray-900"><%= @invoice.payment_method || "N/A" %></div>
-  </div>
+  <% if @preview.lines.any? %>
+    <%= render "line_items" %>
+  <% elsif @invoice.net_amount.present? || @invoice.vat_amount.present? %>
+    <div class="rounded-xl border border-gray-200 bg-white px-5 py-3 shadow-sm">
+      <% amounts = { "Net amount" => @invoice.net_amount, "VAT" => @invoice.vat_amount }.compact %>
+      <%= render "fields", fields: amounts.transform_values { |value| "#{invoice_amount(value)} #{@invoice.currency}" } %>
+    </div>
+  <% end %>
+
+  <%= render "payments" if @invoice.xml.present? %>
+
+  <% { "Additional Information" => @preview.additional_information, "KSeF Metadata" => @preview.metadata }.each do |heading, fields| %>
+    <% next if fields.empty? %>
+    <details class="rounded-xl border border-gray-200 bg-white px-5 shadow-sm">
+      <summary class="cursor-pointer py-4 font-semibold text-gray-900"><%= heading %></summary>
+      <div class="border-t border-gray-100 py-2"><%= render "fields", fields: fields %></div>
+    </details>
+  <% end %>
 </div>

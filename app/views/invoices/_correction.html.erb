@@ -1,0 +1,24 @@
+<section class="rounded-xl border border-amber-200 bg-amber-50 px-5 py-4 text-sm text-amber-950 wrap-anywhere">
+  <h3 class="font-semibold">Correction invoice</h3>
+  <% Array(@details["originals"]).each do |original| %>
+    <% id = original["ksefNumber"] %>
+    <% path = @local_originals.include?(id) ? invoice_path(id, @filter.request_params) : nil %>
+    <div class="mt-2 flex flex-wrap gap-x-4 gap-y-1">
+      <span>Original invoice
+        <% if original["number"] %>
+          <strong><%= link_to_if path, original["number"], path, class: "text-indigo-700 underline" %></strong>
+        <% end %>
+      </span>
+      <% if original["date"] %><span>Issued <%= original["date"] %></span><% end %>
+      <% if id %>
+        <span>KSeF ID
+          <%= link_to_if path, id, path, class: "font-mono font-medium text-indigo-700 underline" %>
+          <% unless path %><span class="text-xs">(not synced locally)</span><% end %>
+        </span>
+      <% end %>
+    </div>
+  <% end %>
+  <% if @details["correctionReason"] %>
+    <p class="mt-2"><strong>Reason</strong> <%= @details["correctionReason"] %></p>
+  <% end %>
+</section>

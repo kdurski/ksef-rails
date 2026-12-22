@@ -1,8 +1,14 @@
 #!/bin/bash -e
 
-# If running the rails server then create or migrate existing database
+# SQLite files may contain invoice XML and session credentials.
+umask 077
+
 if [ "${@: -2:1}" == "./bin/rails" ] && [ "${@: -1:1}" == "server" ]; then
+  if [ ! -f "$HOME/.ksef.yml" ] || [ ! -r "$HOME/.ksef.yml" ]; then
+    echo "Mount a readable KSeF profile file at $HOME/.ksef.yml." >&2
+    exit 1
+  fi
   ./bin/rails db:prepare
 fi
 
-exec "${@}"
+exec "$@"

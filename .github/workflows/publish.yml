@@ -1,0 +1,120 @@
+name: Publish private image
+
+on:
+  push:
+    tags: ["**"]
+
+permissions:
+  contents: read
+  packages: write
+
+jobs:
+  publish:
+    if: github.event.created && !github.event.deleted
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    defaults:
+      run:
+        shell: bash
+
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Build the tagged commit for Debian
+        run: |
+          if [[ ! "$GITHUB_REF_NAME" =~ ^[a-zA-Z0-9_][a-zA-Z0-9_.-]{0,127}$ ]]; then
+            echo "::error::Use a Docker-compatible Git tag such as v1.0.0."
+            exit 1
+          fi
+          image="ghcr.io/${GITHUB_REPOSITORY,,}"
+          echo "IMAGE=$image" >> "$GITHUB_ENV"
+          docker build --pull --platform linux/amd64 \
+            --tag "$image:$GITHUB_REF_NAME" --tag "$image:sha-$GITHUB_SHA" \
+            --label "org.opencontainers.image.source=$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" \
+            --label "org.opencontainers.image.revision=$GITHUB_SHA" \
+            --label "org.opencontainers.image.version=$GITHUB_REF_NAME" .
+
+      - name: Smoke test the production image offline
+        env:
+          KSEF_HOST: ksef.example.test
+        run: |
+          echo 'profiles: []' > "$RUNNER_TEMP/ksef.yml"
+          echo 'offline-test-password' > "$RUNNER_TEMP/web_password"
+          chmod 644 "$RUNNER_TEMP/ksef.yml" "$RUNNER_TEMP/web_password"
+          docker run --detach --name ksef-smoke --network none \
+            --volume /rails/storage --volume "$RUNNER_TEMP/ksef.yml:/home/rails/.ksef.yml:ro" \
+            --volume "$RUNNER_TEMP/web_password:/run/secrets/ksef_password:ro" \
+            --env KSEF_HOST --env SECRET_KEY_BASE_DUMMY=1 --env SOLID_QUEUE_IN_PUMA=async \
+            "$IMAGE:$GITHUB_REF_NAME"
+          trap 'docker logs --tail 40 ksef-smoke' ERR
+          trap 'docker rm --force --volumes ksef-smoke' EXIT
+          request() {
+            docker exec ksef-smoke curl --silent --show-error --max-time 5 \
+              --header "Host: $KSEF_HOST" --header "X-Forwarded-Proto: https" "$@"
+          }
+          status=$(request --fail --retry 30 --retry-delay 2 --retry-all-errors \
+            --output /dev/null --write-out '%{http_code}' http://127.0.0.1:8080/up)
+          test "$status" = 200
+          docker exec ksef-smoke sh -ec '
+            test "$(id -u)" = 1000
+            test ! -e config/master.key
+            test ! -e storage/development.sqlite3
+            test -s storage/production.sqlite3
+            test -s storage/production_queue.sqlite3
+          '
+          queue=storage/production_queue.sqlite3
+          for _ in {1..15}; do
+            running=$(docker exec ksef-smoke sqlite3 -readonly -cmd '.timeout 3000' "$queue" \
+              "SELECT count(DISTINCT kind) FROM solid_queue_processes WHERE kind IN ('Dispatcher','Worker','Scheduler')")
+            if [[ "$running" = 3 ]]; then break; fi
+            sleep 1
+          done
+          test "$running" = 3
+          url=http://127.0.0.1:8080/sessions/new
+          test "$(request --output /dev/null --write-out '%{http_code}' "$url")" = 401
+          request --fail --user ksef:offline-test-password "$url" | grep -F 'Sign in to KSeF' >/dev/null
+
+      - name: Check package visibility and push both tags
+        env:
+          GH_TOKEN: ${{ github.token }}
+          OWNERS: ${{ github.event.repository.owner.type == 'Organization' && 'orgs' || 'users' }}
+        run: |
+          # GHCR creates new packages as private. Existing packages retain their visibility.
+          package="$OWNERS/$GITHUB_REPOSITORY_OWNER/packages/container/${IMAGE##*/}"
+          status=$(curl --silent --show-error --output "$RUNNER_TEMP/package.json" \
+            --write-out '%{http_code}' --header "Authorization: Bearer $GH_TOKEN" \
+            "$GITHUB_API_URL/$package")
+          case "$status" in
+            404) echo "No visible package. GHCR defaults to private on first push." ;;
+            200)
+              if ! jq -e '.visibility == "private"' "$RUNNER_TEMP/package.json" >/dev/null; then
+                echo "::error::Refusing to publish to a non-private GHCR package."
+                exit 1
+              fi
+              ;;
+            *)
+              echo "::error::Could not verify GHCR visibility (HTTP $status)."
+              exit 1
+              ;;
+          esac
+
+          printf '%s\n' "$GH_TOKEN" | docker login ghcr.io --username "$GITHUB_ACTOR" --password-stdin
+          trap 'docker logout ghcr.io' EXIT
+          docker push "$IMAGE:sha-$GITHUB_SHA"
+          docker push "$IMAGE:$GITHUB_REF_NAME"
+
+          # The package API may take a few seconds to show newly pushed tags.
+          for _ in {1..12}; do
+            if [[ "$(gh api "$package" --jq .visibility)" == private ]] &&
+              digest=$(gh api "$package/versions?per_page=100" | jq -er \
+                --arg release "$GITHUB_REF_NAME" --arg revision "sha-$GITHUB_SHA" \
+                '.[] | select(([$release, $revision] - .metadata.container.tags) == []) | .name'); then
+              echo "Verified private package $IMAGE:$GITHUB_REF_NAME and sha-$GITHUB_SHA at $digest"
+              exit 0
+            fi
+            sleep 5
+          done
+          echo "::error::Could not confirm private visibility and matching image tags in GHCR."
+          exit 1
