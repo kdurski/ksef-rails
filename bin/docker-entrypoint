@@ -1,6 +1,6 @@
 #!/bin/bash -e
 
-# SQLite files may contain invoice XML and session credentials.
+# Restrict access to any files created by the web process.
 umask 077
 
 if [ "${@: -2:1}" == "./bin/rails" ] && [ "${@: -1:1}" == "server" ]; then

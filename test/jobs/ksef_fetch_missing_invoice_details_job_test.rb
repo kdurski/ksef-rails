@@ -77,7 +77,7 @@ class KsefFetchMissingInvoiceDetailsJobTest < ActiveJob::TestCase
     end
   end
 
-  def test_binary_http_body_with_polish_text_round_trips_through_sqlite_without_changing_bytes
+  def test_binary_http_body_with_polish_text_round_trips_through_postgresql_without_changing_bytes
     invoice = create_invoice("KSEF-PL")
     xml = <<~XML
       <?xml version="1.0" encoding="UTF-8"?>

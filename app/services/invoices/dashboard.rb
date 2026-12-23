@@ -60,7 +60,7 @@ module Invoices
       end.max_by(5, &:gross)
     end
 
-    # SQLite stores KSeF amounts as strings. Never turn a missing amount into a zero.
+    # We store KSeF amounts as strings. Never turn a missing amount into a zero.
     def sum(rows, field)
       rows.sum do |row|
         amount = BigDecimal(row.public_send(field).to_s, exception: false)

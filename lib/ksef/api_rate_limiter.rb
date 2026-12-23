@@ -58,8 +58,7 @@ module Ksef
 
     def reserve!(request_type)
       group = group_for(request_type)
-      KsefApiQuotaEvent.transaction do
-        # The first write serializes check-and-reserve across SQLite worker connections.
+      with_host_lock do
         KsefApiQuotaEvent.where("occurred_at <= ?", 2.hours.ago).delete_all
         now = Time.current
         check!(group, now:)
@@ -71,7 +70,7 @@ module Ksef
       seconds = Integer(retry_after, exception: false)
       retry_at = (seconds&.positive? ? seconds : 60).seconds.from_now
       attributes = key(group_for(request_type))
-      KsefApiRateLimit.transaction do
+      with_host_lock do
         KsefApiRateLimit.insert(attributes, unique_by: %i[host nip request_type])
         record = KsefApiRateLimit.find_by!(attributes)
         record.update!(retry_at:) if record.retry_at.nil? || record.retry_at < retry_at
@@ -81,6 +80,16 @@ module Ksef
     end
 
     private
+
+    # Global and anonymous limits span all NIPs on the same host.
+    def with_host_lock
+      KsefApiQuotaEvent.with_connection do |connection|
+        connection.transaction do
+          connection.execute("SELECT pg_advisory_xact_lock(hashtext('ksef_quota'), hashtext(#{connection.quote(@host)}))")
+          yield
+        end
+      end
+    end
 
     def key(group)
       KsefApiRateLimit.key_for(@host, @nip, group)

@@ -5,7 +5,7 @@ KSeF client with a Rails web interface for browsing locally synced invoices and 
 ## Project Status
 
 - Terminal UI based on RatatuiRuby for previewing invoices
-- Rails Web UI backed by SQLite and Solid Queue.
+- Rails Web UI backed by PostgreSQL and Solid Queue.
 - Both interfaces use the same KSeF client and invoice parser.
 
 ## Current Capabilities (TUI)
@@ -37,6 +37,7 @@ KSeF client with a Rails web interface for browsing locally synced invoices and 
 ## Requirements
 
 - Ruby 4.0.10 and Bundler 4.1.3
+- PostgreSQL with a login role that owns the application databases.
 - Access to KSeF API credentials (NIP + token).
 
 ## Install Dependencies
@@ -84,9 +85,35 @@ profiles:
     host: "api-test.ksef.mf.gov.pl"
 ```
 
+## PostgreSQL
+
+Development uses `ksef_dev`, `ksef_dev_queue`, `ksef_dev_cache` and `ksef_dev_cable`. Tests run against `ksef_test` and disposable parallel test databases. Production has a separate PostgreSQL server and password.
+
+Rails defaults to `ksef` on `127.0.0.1:5432`. Set `PGHOST`, `PGPORT` or `PGUSER` to override these defaults. If needed, create the role once as a database administrator and set its password at the prompt.
+
+```sh
+createuser --login --createdb --no-superuser --no-createrole --pwprompt ksef
+```
+
+Save the password on one line in `~/.config/ksef/db_password` with mode `0600`, or point `KSEF_DB_PASSWORD_FILE` at a different file. This works with the macOS LaunchAgent. When no password file is configured or present, libpq can use its usual credentials. Keep database passwords out of Git. The role needs `CREATEDB` to create missing databases and parallel test databases. If an administrator creates the databases, make `ksef` the owner and revoke `PUBLIC` access to the application databases.
+
+### Import a previous SQLite installation
+
+Stop the web process and workers, including the macOS service if it is running. Keep the original databases until the import has been verified. Run this once against empty development tables.
+
+```sh
+umask 077
+snapshot=$(mktemp -d "$PWD/storage/pre-postgres.XXXXXXXX")/primary.sqlite3
+sqlite3 storage/development.sqlite3 ".backup '$snapshot'"
+SKIP_TEST_DATABASE=1 bin/rails db:prepare
+bin/rails runner script/import_sqlite.rb "$snapshot"
+```
+
+The importer verifies invoices including XML, sync ranges, quota events and rate limits in one PostgreSQL transaction. It skips logins, API logs and transient Solid data. Sign in again after restarting. Avoid running two schedulers for the same profiles.
+
 ## Production web image
 
-[Release and runtime instructions](doc/deployment.md) cover publishing the Linux image to GHCR, mounting secrets and preserving SQLite data. Maintain server configuration separately. Production requires a separate web password before profile selection.
+[Release and runtime instructions](doc/deployment.md) cover publishing the Linux image to GHCR, mounting secrets and preserving PostgreSQL data. Maintain server configuration separately. Production requires a separate web password before profile selection.
 
 ## Run the web app in development
 
@@ -98,7 +125,7 @@ bin/dev
 
 Open [localhost:3000](http://localhost:3000) and select a profile. `bin/dev` prepares the development databases, then starts Rails, the Tailwind watcher and `bin/jobs`. Solid Queue runs sign-in and sync jobs. Solid Cable delivers login status across processes. Running only `bin/rails server` leaves jobs waiting for a worker.
 
-The app stores invoice data and XML in `storage/development.sqlite3`. The queue and cable use separate SQLite files in `storage/`. Treat these files as sensitive. The web session requires a configured profile and expires with the KSeF access token. Local records are scoped by profile ID, host and NIP.
+The app stores invoice data and XML in `ksef_dev`. Treat database backups as sensitive. The web session requires a configured profile and expires with the KSeF access token. Local records are scoped by profile ID, host and NIP.
 
 ### Run at login on macOS
 
@@ -128,17 +155,17 @@ The dashboard reads only local summaries for the active profile. It includes sig
 ### Syncing invoices
 
 - Every 30 minutes the scheduler queues two jobs per configured profile. The first refreshes received invoices from 30 days ago through today. The second fills unchecked dates back to [1 January 2022](https://ksef.podatki.gov.pl/informacje-ogolne-ksef-20/podstawy-prawne-oraz-kluczowe-terminy/), newest first, in windows of up to 99 days. Both run without a web login.
-- The first run after upgrading checks existing profiles too. Previously saved invoices are reused, but their presence alone cannot prove that a date range was fully checked. SQLite tracks coverage by profile ID, KSeF host and NIP. A range counts once every page succeeds, even if it contains no invoices. History resumes from the saved page after a quota pause or on the next scheduled run after an interruption.
+- The first run after upgrading checks existing profiles too. Previously saved invoices are reused, but their presence alone cannot prove that a date range was fully checked. PostgreSQL tracks coverage by profile ID, KSeF host and NIP. A range counts once every page succeeds, even if it contains no invoices. History resumes from the saved page after a quota pause or on the next scheduled run after an interruption.
 - **Invoices** shows automatically refreshed progress for the active profile across all dates. The first bar counts calendar days checked through yesterday. Today's invoices are part of the rolling refresh. The second bar counts XML files saved for invoices discovered so far. More invoices may appear as older dates are checked. Retry times use Warsaw time.
 - The list defaults to the current month through today. Use the arrows beside **KSeF storage dates** to move one month at a time, or open the selector and pick a year and month. Months are available from January 2022 through the current month. For a custom range or the last 30 days, the arrows use the month of the end date as their starting point. Choose **View all dates** to see all locally saved invoices.
 - To recheck specific dates now, select a range and confirm **Sync selected dates**. This queues a job for the signed-in profile. Reload the list to see newly saved invoices.
-- Filters use the KSeF permanent storage date in Warsaw time. Records missing that timestamp use the issue date. The list, CSV export, invoice details and downloads read from SQLite. Opening them never contacts KSeF.
+- Filters use the KSeF permanent storage date in Warsaw time. Records missing that timestamp use the issue date. The list, CSV export, invoice details and downloads read from PostgreSQL. Opening them never contacts KSeF.
 - The sync job and TUI follow all metadata pages. If KSeF truncates the result, they continue from the last storage timestamp and deduplicate by KSeF number. The job saves each page so the web list and CSV can show partial results while it waits for quota.
 - XML downloads are queued when the list finishes or pauses for quota. While XML is pending, the summary and CSV are available. Line items and XML/PDF downloads appear once XML has been saved.
 
 ### KSeF request limits
 
-Sync jobs read `GET /v2/rate-limits` after authentication and cache the effective limits in SQLite for 15 minutes. If discovery is unavailable, the app uses the last known limits or the [published defaults](https://github.com/CIRFMF/ksef-api/blob/main/limity/limity-api.md).
+Sync jobs read `GET /v2/rate-limits` after authentication and cache the effective limits in PostgreSQL for 15 minutes. If discovery is unavailable, the app uses the last known limits or the [published defaults](https://github.com/CIRFMF/ksef-api/blob/main/limity/limity-api.md).
 
 | Request group | Per second | Per minute | Per hour |
 | --- | ---: | ---: | ---: |

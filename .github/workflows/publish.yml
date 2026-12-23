@@ -55,6 +55,7 @@ jobs:
         run: |
           docker run --rm --network none --entrypoint sh "$IMAGE:$RELEASE_TAG" -ec '
             test ! -e /run/secrets/ksef_password
+            test ! -e /run/secrets/ksef_db_password
             file=$(find /rails /home/rails ! -type d \( \
               -name "*.key" -o -name "*.pem" -o -name ".env*" -o -name "*ksef.yml" \
               -o -name "*.sqlite*" -o -name "*.xml" -o -name "local_secret.txt" \
@@ -66,20 +67,38 @@ jobs:
             fi
           '
 
-      - name: Smoke test the production image offline
+      - name: Smoke test the production image with isolated PostgreSQL
         env:
           KSEF_HOST: ksef.example.test
         run: |
           echo 'profiles: []' > "$RUNNER_TEMP/ksef.yml"
           echo 'offline-test-password' > "$RUNNER_TEMP/web_password"
-          chmod 644 "$RUNNER_TEMP/ksef.yml" "$RUNNER_TEMP/web_password"
-          docker run --detach --name ksef-smoke --network none \
+          openssl rand -hex 32 > "$RUNNER_TEMP/db_password"
+          chmod 644 "$RUNNER_TEMP/ksef.yml" "$RUNNER_TEMP/web_password" "$RUNNER_TEMP/db_password"
+          docker network create --internal ksef-test
+          cleanup() {
+            docker rm --force --volumes ksef-smoke ksef-pg
+            docker network rm ksef-test
+          }
+          trap cleanup EXIT
+          docker run --detach --name ksef-pg --network ksef-test \
+            --env POSTGRES_PASSWORD_FILE=/run/secrets/ksef_db_password \
+            --volume "$RUNNER_TEMP/db_password:/run/secrets/ksef_db_password:ro" postgres:17
+          for _ in {1..30}; do
+            if docker exec ksef-pg pg_isready -h 127.0.0.1 -U postgres; then break; fi
+            sleep 1
+          done
+          docker exec ksef-pg psql -U postgres -c 'CREATE ROLE ksef LOGIN CREATEDB'
+          cat "$RUNNER_TEMP/db_password" "$RUNNER_TEMP/db_password" |
+            docker exec -i ksef-pg psql -U postgres -c '\password ksef'
+          docker run --detach --name ksef-smoke --network ksef-test \
+            --env PGHOST=ksef-pg --env KSEF_DB_PASSWORD_FILE=/run/secrets/ksef_db_password \
+            --volume "$RUNNER_TEMP/db_password:/run/secrets/ksef_db_password:ro" \
             --volume /rails/storage --volume "$RUNNER_TEMP/ksef.yml:/home/rails/.ksef.yml:ro" \
             --volume "$RUNNER_TEMP/web_password:/run/secrets/ksef_password:ro" \
             --env KSEF_HOST --env SECRET_KEY_BASE_DUMMY=1 --env SOLID_QUEUE_IN_PUMA=async \
             "$IMAGE:$RELEASE_TAG"
           trap 'docker logs --tail 40 ksef-smoke' ERR
-          trap 'docker rm --force --volumes ksef-smoke' EXIT
           request() {
             docker exec ksef-smoke curl --silent --show-error --max-time 5 \
               --header "Host: $KSEF_HOST" --header "X-Forwarded-Proto: https" "$@"
@@ -91,12 +110,12 @@ jobs:
             test "$(id -u)" = 1000
             test ! -e config/master.key
             test ! -e storage/development.sqlite3
-            test -s storage/production.sqlite3
-            test -s storage/production_queue.sqlite3
           '
-          queue=storage/production_queue.sqlite3
+          for db in ksef_prod ksef_prod_queue ksef_prod_cache ksef_prod_cable; do
+            docker exec ksef-pg psql -U ksef -d "$db" -c 'SELECT version FROM schema_migrations LIMIT 1'
+          done
           for _ in {1..15}; do
-            running=$(docker exec ksef-smoke sqlite3 -readonly -cmd '.timeout 3000' "$queue" \
+            running=$(docker exec ksef-pg psql -U ksef -d ksef_prod_queue -Atc \
               "SELECT count(DISTINCT kind) FROM solid_queue_processes WHERE kind IN ('Dispatcher','Worker','Scheduler')")
             if [[ "$running" = 3 ]]; then break; fi
             sleep 1
